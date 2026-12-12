@@ -43,12 +43,14 @@ launch-dev sc-win              # (screen-capture-win, scap-win) build win, then 
 
 `copy_to_dest.py` stands beside the repository (it names the test machine) and copies the exe to `Project-Code/.cache/screen-capture/app/` on pc-x17 when it is newer. The app keeps its data in `.cache/screen-capture/data/` there (`{exe dir}/../data`), which no delivery touches. **While the app runs on the machine (in its window or in the tray) its file cannot be replaced**, so the script, when the exe is newer than the one there:
 
-1. finds the delivered app running (over ssh: the processes `ScreenCapture.exe` whose path is the one of `app/`; a test instance in another folder is not it);
-2. asks it to quit, as *Quit* of its tray does: `ScreenCapture.exe --quit` run in the desktop session by a scheduled task (an app started over ssh has no desktop), and waits for it to end (20 s);
-3. copies the exe;
-4. starts it again in its tray (`--hidden`), as it was asked to leave.
+1. finds the delivered app running (over ssh: the processes `ScreenCapture.exe` run from `app/`; a test instance in another folder is not it);
+2. **leaves it running when it is taking a capture**: the windows it shows are read in the desktop session (a PowerShell script run by a scheduled task: an app's windows are seen there alone); one titled *Screen Capture: choose a rectangle* or *Screen Capture: recording* is a capture going, and nothing is replaced (send again once it is done). Windows that cannot be read leave it running too;
+3. asks it to quit, as *Quit* of its tray does: `ScreenCapture.exe --quit` run in the desktop session by a scheduled task (an app started over ssh has no desktop), and waits for it to end (20 s);
+4. **ends it by force** (`taskkill /f`) when it did not quit: a version before `--quit`, or one that did not answer;
+5. copies the exe;
+6. starts it again in its tray (`--hidden`).
 
-**A quit, never a kill**: a process killed leaves its icon in the tray, a second icon beside the new one, until the pointer passes over it. An app that does not quit (a version before `--quit`) is left running, nothing is replaced, and the script says to quit it from the tray and send again. The scheduled tasks and their `.bat` files (`scap-deliver-quit`, `scap-deliver-start`, beside `app/`) are removed after.
+**A quit first, a kill only when it does not quit**: a process killed leaves its icon in the tray, a second icon beside the new one, until the pointer passes over it. Should it still run after the kill, its file is renamed (`ScreenCapture.old-{time}.exe`; Windows lets a running exe be renamed) and the new one put in place for its next start; the old files are removed by a later delivery, once nothing runs them. The scheduled tasks and their files (`scap-deliver-*`, beside `app/`) are removed after.
 
 <a id="looking-at-the-windows-build"></a>
 

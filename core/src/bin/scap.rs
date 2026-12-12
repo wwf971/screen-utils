@@ -5,6 +5,9 @@
 //! scap screens                                         the screens of this machine
 //! scap grab [--rect x,y,w,h | --screen ID | --window] [--pointer] --out FILE.png|.jpg|.bmp
 //! scap record --out FILE.mp4|.gif [--rect x,y,w,h] [--seconds N] [--fps N] [--pointer]
+//! scap video info FILE                                 a video's length, frames, key frames (borders), sound
+//! scap video cut FILE --out FILE --from MS --to MS [--precise] [--no-sound]
+//!                                                      a range of a video cut (lossless unless --precise)
 //! scap name [--format F] [--zone Z] [--time T]         the name a capture taken now is saved under
 //! scap call <api> [json] [--data DIR]                  one api called, its answer printed
 //! scap serve [--port N] [--data DIR]                   the apis over http, for the pages in a browser (feature dev-server)
@@ -91,12 +94,36 @@ fn record(arg_list: &[String]) -> i32 {
     };
     let seconds: f64 = option(arg_list, "--seconds").and_then(|said| said.parse().ok()).unwrap_or(3.0);
     let fps: u32 = option(arg_list, "--fps").and_then(|said| said.parse().ok()).unwrap_or(15);
-    let recorder = match Recorder::start(RecordOption { rect, fps, with_pointer: flag(arg_list, "--pointer"), format, path: PathBuf::from(out), bitrate_mbps: 0.0 }) {
+    let key_frame_seconds: f64 = option(arg_list, "--key-frame-seconds").and_then(|said| said.parse().ok()).unwrap_or(1.0);
+    let recorder = match Recorder::start(RecordOption { rect, fps, with_pointer: flag(arg_list, "--pointer"), format, path: PathBuf::from(out), bitrate_mbps: 0.0, key_frame_seconds }) {
         Ok(recorder) => recorder,
         Err(error) => return fail(error),
     };
     std::thread::sleep(Duration::from_millis((seconds * 1000.0) as u64));
     match recorder.stop() {
+        Ok(done) => {
+            println!("{done}");
+            0
+        }
+        Err(error) => fail(error),
+    }
+}
+
+fn video(arg_list: &[String]) -> i32 {
+    let (Some(what), Some(file)) = (arg_list.first(), arg_list.get(1)) else { return fail("scap video info FILE | scap video cut FILE --out FILE --from MS --to MS [--precise] [--no-sound]") };
+    let path = PathBuf::from(file);
+    let done = match what.as_str() {
+        "info" => scap::record::trim::video_info(&path),
+        "cut" => {
+            let Some(out) = option(arg_list, "--out") else { return fail("--out FILE is where the range is written") };
+            let ms = |name: &str| option(arg_list, name).and_then(|said| said.parse::<u64>().ok());
+            let (Some(from), Some(to)) = (ms("--from"), ms("--to")) else { return fail("--from MS --to MS: the range kept, in ms") };
+            let option = scap::record::trim::CutOption { is_lossless: !flag(arg_list, "--precise"), is_sound_removed: flag(arg_list, "--no-sound"), key_frame_seconds: 1.0 };
+            scap::record::trim::video_trim(&path, &PathBuf::from(out), from, to, option)
+        }
+        other => return fail(format!("scap video info | cut, not {other}")),
+    };
+    match done {
         Ok(done) => {
             println!("{done}");
             0
@@ -156,6 +183,9 @@ fn serve(arg_list: &[String]) -> i32 {
                 let mut body = Vec::new();
                 let _ = request.as_reader().read_to_end(&mut body);
                 let cors = [header("Access-Control-Allow-Origin", "*"), header("Access-Control-Allow-Headers", "content-type"), header("Cache-Control", "no-store")];
+                // a part of a file asked for (a video sought in): bytes=from-to, as the window's scap: answers
+                let range = request.headers().iter().find(|one| one.field.equiv("Range")).and_then(|one| one.value.as_str().strip_prefix("bytes=").and_then(|said| said.split_once('-')).map(|(from, to)| (from.parse::<u64>().unwrap_or(0), to.parse::<u64>().ok())));
+                let mut extra = vec![header("Accept-Ranges", "bytes")];
                 let (status, content_type, answer): (u16, String, Vec<u8>) = if request.method() == &tiny_http::Method::Options {
                     (204, "text/plain".into(), Vec::new())
                 } else if path == "/api" {
@@ -167,9 +197,14 @@ fn serve(arg_list: &[String]) -> i32 {
                 } else if let Some(rest) = path.strip_prefix("/file/") {
                     match core.file_get(&api::percent_decode(rest)) {
                         Ok(api::FileGot::Bytes(content_type, bytes)) => (200, content_type, bytes.to_vec()),
-                        Ok(api::FileGot::Path(content_type, file)) => match std::fs::read(&file) {
-                            Ok(bytes) => (200, content_type, bytes),
-                            Err(error) => (404, "text/plain; charset=utf-8".into(), error.to_string().into_bytes()),
+                        Ok(api::FileGot::Path(content_type, file)) => match (std::fs::read(&file), range) {
+                            (Ok(bytes), Some((from, to))) if (from as usize) < bytes.len() => {
+                                let to = to.map_or(bytes.len() - 1, |to| (to as usize).min(bytes.len() - 1));
+                                extra.push(header("Content-Range", &format!("bytes {from}-{to}/{}", bytes.len())));
+                                (206, content_type, bytes[from as usize..=to].to_vec())
+                            }
+                            (Ok(bytes), _) => (200, content_type, bytes),
+                            (Err(error), _) => (404, "text/plain; charset=utf-8".into(), error.to_string().into_bytes()),
                         },
                         Err(error) => (404, "text/plain; charset=utf-8".into(), error.message.into_bytes()),
                     }
@@ -177,7 +212,7 @@ fn serve(arg_list: &[String]) -> i32 {
                     (404, "text/plain".into(), Vec::new())
                 };
                 let mut response = tiny_http::Response::from_data(answer).with_status_code(status).with_header(header("Content-Type", &content_type));
-                for one in cors {
+                for one in cors.into_iter().chain(extra) {
                     response = response.with_header(one);
                 }
                 let _ = request.respond(response);
@@ -208,6 +243,7 @@ fn main() {
         },
         Some("grab") => grab(rest),
         Some("record") => record(rest),
+        Some("video") => video(rest),
         Some("name") => name(rest),
         Some("call") => match rest.first() {
             Some(name) => {

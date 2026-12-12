@@ -19,9 +19,15 @@
 
 ## Recording
 
+- A cut encoded again keeps the frames alone: a video with sound loses it (no recording has sound yet; a lossless cut keeps it). Only recordings are edited: a video file is not opened as a tab.
+- A gif is cut by its frames as they are: a gif drawing a frame over the one before (not the app's own) may show wrong at the start of the range.
+
+- The area of a recording is moved and resized by its handles with the pointer of the system; a person at the machine has not tried it yet across two screens of different scalings (built 2026-12-13 without it: the machine was in use).
+- An area is not resized while it records (the size of the video is fixed); what lies between two screens of different sizes is recorded black.
+
 - No sound.
 - The pointer is drawn as the system shows it; no mark on a click, no keys shown.
-- A video is not cut or converted afterwards; a gif is 256 colors a frame, each frame its own.
+- A video is not converted afterwards (cut, it stays mp4 or gif); a gif is 256 colors a frame, each frame its own.
 - The bar is not moved back when it was dragged off its screen.
 
 ## Editing
@@ -32,9 +38,15 @@
 - The eraser of parts cuts lines alone: a part of a text or of a highlighted area is not erased (they are removed whole, by the eraser of whole shapes). A rectangle or an ellipse it cut is pens from then on, not a rectangle with a gap.
 - What the eraser removes and its size are of the page, as the color and the width are: not kept across a restart.
 - No blur or pixelation of a part, no numbered steps, no caption strip, no border or shadow of the whole image.
-- The file of a recording is not deleted from the app (the app keeps no copy of it): deleted in its folder, the tab stays.
 - What can be undone is kept while the editor is open, not across a restart (the versions of the image are kept: only the list is not).
 - An image is not rotated or flipped.
+
+## Videos
+
+- A lossless cut ends at a key frame too, even where a video has no B-frames and could end at any frame without encoding (LosslessCut lets the end stand anywhere).
+- A lossless cut is of H.264 with AAC sound alone (every recording is H.264 without sound); HEVC, another sound or more than one set of parameters is cut by encoding again.
+- The precise cut of an mp4 needs Media Foundation: off Windows (the stand-in, development) only the lossless cut is made. ffmpeg is not carried (some 80 MB, and its own licence): what it would add (any format, frames along the timeline as pictures) is not built.
+- No pictures of the frames along the timeline; one range kept, not several segments of a video joined.
 
 ## Keys
 

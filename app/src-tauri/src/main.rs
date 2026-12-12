@@ -57,6 +57,10 @@ struct State {
     is_quitting: bool,
     /// the editor was in sight when a recording began, and comes back when it ends
     was_main_hidden_for_record: bool,
+    /// the rectangle of a recording on the screen, before it starts and while it records
+    record_area: Option<RecordArea>,
+    /// the drag of the area going on: a drag ends when this changes
+    area_drag_seq: u64,
 }
 
 struct Shell {
@@ -78,18 +82,96 @@ fn shell_of(app: &AppHandle) -> Arc<Shell> {
     Arc::clone(&app.state::<Arc<Shell>>())
 }
 
-/// where the app keeps its data: SCAP_DATA_DIR; else, developed, `data-dev` of the repository;
+/// the folder the data is in when nothing else is said: developed, `data-dev` of the repository;
 /// delivered, the folder `data` beside the folder of the executable (a delivery replaces that folder
 /// and never the data)
-fn data_dir() -> PathBuf {
-    if let Some(said) = std::env::var_os("SCAP_DATA_DIR") {
-        return PathBuf::from(said);
-    }
+fn data_dir_default() -> PathBuf {
     if cfg!(debug_assertions) {
         return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("data-dev");
     }
     let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
     exe_dir.parent().map(PathBuf::from).unwrap_or(exe_dir).join("data")
+}
+
+/// where the app keeps its data (doc/scap_core.md#the-data-folder): SCAP_DATA_DIR (read with ~ and the
+/// variables of the environment; fixed, the app does not change it); else where the location file of
+/// the default folder says (`data-location.yaml`, written when a person moves the data); else the default
+fn data_location() -> (PathBuf, scap::api::Location) {
+    let default_dir = data_dir_default();
+    if let Some(said) = std::env::var_os("SCAP_DATA_DIR") {
+        let said = said.to_string_lossy().to_string();
+        let path = scap::data_dir::path_expand(&said).unwrap_or_else(|_| PathBuf::from(&said));
+        return (path, scap::api::Location { default_dir, said, is_fixed: true, problem: String::new() });
+    }
+    let (path, said, problem) = scap::data_dir::location_read(&default_dir);
+    (path, scap::api::Location { default_dir, said, is_fixed: false, problem })
+}
+
+/// The data moved to another folder (the settings, doc/scap_core.md#the-data-folder), then the app started
+/// again on it. `start`: what the new folder begins with: current (the data copied there, checked) |
+/// existing (the data it holds already) | empty. `old`: keep | delete (the data of the folder left,
+/// removed at the next start, once nothing reads it).
+#[tauri::command]
+async fn data_change(app: AppHandle, path: String, start: String, old: String) -> Result<(), String> {
+    let shell = shell_of(&app);
+    let location = shell.core.location();
+    if location.is_fixed {
+        return Err("SCAP_DATA_DIR names the data folder of this copy: it is not changed here".to_string());
+    }
+    let current = shell.core.data_dir().to_path_buf();
+    let target = if path.trim().is_empty() { location.default_dir.clone() } else { scap::data_dir::path_expand(&path).map_err(|error| error.message)? };
+    if target == current {
+        return Err("the data is in that folder already".to_string());
+    }
+    let held = scap::data_dir::inspect(&target);
+    let is_held = held["hasData"].as_bool().unwrap_or(false);
+    let copy_current = current.clone();
+    let copy_target = target.clone();
+    match start.as_str() {
+        "current" => {
+            if is_held {
+                return Err(format!("{} holds data of the app already: use it, or choose another folder", target.display()));
+            }
+            tauri::async_runtime::spawn_blocking(move || scap::data_dir::workspace_copy(&copy_current, &copy_target))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.message)?;
+        }
+        "existing" if !is_held => return Err(format!("{} holds no data of the app", target.display())),
+        "existing" => {}
+        "empty" if is_held => return Err(format!("{} holds data of the app: use it, or choose another folder", target.display())),
+        "empty" => std::fs::create_dir_all(&target).map_err(|error| format!("{} could not be made: {error}", target.display()))?,
+        other => return Err(format!("a new data folder starts with the current data, its own or nothing, not {other}")),
+    }
+    let said = if target == location.default_dir { String::new() } else { path.trim().to_string() };
+    let pending = if old == "delete" { vec![current] } else { Vec::new() };
+    scap::data_dir::location_write(&location.default_dir, &said, &pending).map_err(|error| error.message)?;
+    app_restart(&app);
+    Ok(())
+}
+
+/// the app started again: a new process, told to wait for this one to end (one copy at a time), then
+/// this one quits (its icon taken out of the tray)
+fn app_restart(app: &AppHandle) {
+    if let Ok(exe) = std::env::current_exe() {
+        let arg_list: Vec<String> = std::env::args().skip(1).filter(|arg| arg != "--hidden" && arg != "--quit").collect::<Vec<String>>();
+        let mut kept = Vec::new();
+        let mut skip = false;
+        for arg in arg_list {
+            if skip {
+                skip = false;
+                continue;
+            }
+            if arg == "--after" {
+                skip = true;
+                continue;
+            }
+            kept.push(arg);
+        }
+        let _ = std::process::Command::new(exe).args(kept).arg("--after").arg(std::process::id().to_string()).spawn();
+    }
+    shell_of(app).state().is_quitting = true;
+    app.exit(0);
 }
 
 /// a window of the app hidden and shown at once (no fading): what is hidden for a capture is not in it
@@ -395,7 +477,7 @@ async fn overlay_done(app: AppHandle, token: String, screen_id: String, rect: Va
             let Some((screen, inside)) = screen.zip(Rect::of(&rect).ok()) else { return };
             // the overlay is off the screen before the first frame is read
             std::thread::sleep(Duration::from_millis(120));
-            record_start(&app, &shell, Rect::new(screen.rect.x + inside.x, screen.rect.y + inside.y, inside.width, inside.height), job.was_main_hidden);
+            area_begin(&app, &shell, Rect::new(screen.rect.x + inside.x, screen.rect.y + inside.y, inside.width, inside.height), job.was_main_hidden);
             return;
         }
         match core_ask(&app, &shell, "frozen/crop", json!({ "token": job.token, "screenId": screen_id, "rect": rect })) {
@@ -421,68 +503,246 @@ fn record_windows_close(app: &AppHandle) {
     }
 }
 
+/// the rectangle a recording reads, on the screen before it starts (`isRecording` false: moved and
+/// resized, started by Start) and while it records (moved, its size kept)
+#[derive(Debug, Clone, Copy)]
+struct RecordArea {
+    rect: Rect,
+    is_recording: bool,
+}
+
+/// the edge around the rectangle, in the pixels of the page: the frame's window is the rectangle and
+/// this edge on each side, its line just outside the rectangle, its handles on the edge
+const AREA_EDGE: f64 = 10.0;
+
+fn area_scale_at(rect: &Rect) -> f64 {
+    let screen_list = capture::screen_list().unwrap_or_default();
+    capture::screen_at(&screen_list, rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2).map(|screen| screen.scale).unwrap_or(1.0)
+}
+
+/// the frame and the bar of the area made (when missing) and put where the rectangle is
+fn area_show(app: &AppHandle, area: RecordArea) {
+    let make = |label: &str, url: &str| -> Option<WebviewWindow> {
+        if let Some(window) = app.get_webview_window(label) {
+            return Some(window);
+        }
+        let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+            .title("Screen Capture: recording")
+            .decorations(false)
+            .transparent(true)
+            .resizable(false)
+            .shadow(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .focused(false)
+            .visible(false)
+            .content_protected(true)
+            .build()
+            .ok()?;
+        window_plain(&window);
+        Some(window)
+    };
+    let frame = make(RECORD_FRAME, "record.html?frame=1");
+    let bar = make(RECORD_BAR, "record.html");
+    area_place(app, &area.rect);
+    for window in [frame, bar].into_iter().flatten() {
+        let _ = window.show();
+    }
+    let _ = app.emit_to(RECORD_FRAME, "scap:area", area_view(&area));
+    let _ = app.emit_to(RECORD_BAR, "scap:area", area_view(&area));
+}
+
+fn area_view(area: &RecordArea) -> Value {
+    json!({ "rect": area.rect.view(), "phase": if area.is_recording { "recording" } else { "ready" } })
+}
+
+/// the frame around the rectangle and the bar under it (inside its bottom when the screen ends there)
+fn area_place(app: &AppHandle, rect: &Rect) {
+    let scale = area_scale_at(rect);
+    let edge = (AREA_EDGE * scale).round() as i32;
+    if let Some(frame) = app.get_webview_window(RECORD_FRAME) {
+        let outer = Rect::new(rect.x - edge, rect.y - edge, rect.width + 2 * edge as u32, rect.height + 2 * edge as u32);
+        overlay_place(&frame, &outer);
+        // the edge alone is the window: what is pressed inside the rectangle reaches the windows under
+        // it (Windows); elsewhere the frame lets the pointer pass and is moved by the bar
+        #[cfg(windows)]
+        {
+            if let Ok(handle) = frame.hwnd() {
+                capture::window_ring(handle.0 as isize, outer.width, outer.height, edge as u32);
+            }
+            let _ = frame.set_ignore_cursor_events(false);
+        }
+        #[cfg(not(windows))]
+        let _ = frame.set_ignore_cursor_events(true);
+    }
+    if let Some(bar) = app.get_webview_window(RECORD_BAR) {
+        let screen_list = capture::screen_list().unwrap_or_default();
+        let screen = capture::screen_at(&screen_list, rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2).cloned();
+        let (bar_width, bar_height) = ((340.0 * scale) as u32, (40.0 * scale) as u32);
+        let gap = edge + (4.0 * scale) as i32;
+        let bounds = screen.map(|screen| screen.rect).unwrap_or(*rect);
+        let below = rect.bottom() + gap;
+        let y = if below + bar_height as i32 <= bounds.bottom() { below } else { rect.bottom() - gap - bar_height as i32 };
+        let x = rect.x.clamp(bounds.x, (bounds.right() - bar_width as i32).max(bounds.x));
+        overlay_place(&bar, &Rect::new(x, y, bar_width, bar_height));
+    }
+}
+
+/// the area the overlay chose: recorded at once, or (record.startMode ready) left on the screen to be
+/// moved and resized until Start
+fn area_begin(app: &AppHandle, shell: &Shell, rect: Rect, was_main_hidden: bool) {
+    if shell.config()["record.startMode"].as_str() == Some("ready") {
+        {
+            let mut state = shell.state();
+            state.was_main_hidden_for_record = was_main_hidden;
+            state.record_area = Some(RecordArea { rect, is_recording: false });
+        }
+        area_show(app, RecordArea { rect, is_recording: false });
+        return;
+    }
+    record_start(app, shell, rect, was_main_hidden);
+}
+
+/// the area given up before it recorded (Cancel of its bar, Escape)
+#[tauri::command]
+fn record_area_cancel(app: AppHandle) {
+    let shell = shell_of(&app);
+    let was_hidden = {
+        let mut state = shell.state();
+        if state.record_area.is_some_and(|area| area.is_recording) {
+            return;
+        }
+        state.record_area = None;
+        std::mem::take(&mut state.was_main_hidden_for_record)
+    };
+    record_windows_close(&app);
+    if was_hidden {
+        main_show(&app);
+    }
+}
+
+/// what the frame and the bar show: `{ rect, phase: ready | recording }`, or null
+#[tauri::command]
+fn record_area_state(shell: tauri::State<'_, Arc<Shell>>) -> Value {
+    shell.state().record_area.as_ref().map(area_view).unwrap_or(Value::Null)
+}
+
+/// A drag of the area begun on a handle of its frame or bar (`move`, or an edge or a corner: n, ne, e,
+/// se, s, sw, w, nw; while it records, moved alone). The window follows the pointer of the system in
+/// the pixels of the desktop, across screens of any scaling, until the button is let go
+/// (`record_area_drag_end`, or the button seen up).
+#[tauri::command]
+fn record_area_drag(app: AppHandle, handle: String) {
+    let shell = shell_of(&app);
+    let Some(area) = shell.state().record_area else { return };
+    let Ok(start) = app.cursor_position() else { return };
+    let seq = {
+        let mut state = shell.state();
+        state.area_drag_seq += 1;
+        state.area_drag_seq
+    };
+    std::thread::spawn(move || {
+        let desktop = capture::desktop_rect(&capture::screen_list().unwrap_or_default());
+        let mut last = area.rect;
+        let began = std::time::Instant::now();
+        loop {
+            if shell.state().area_drag_seq != seq || began.elapsed() > Duration::from_secs(600) {
+                break;
+            }
+            if capture::mouse_left_down() == Some(false) {
+                break;
+            }
+            if let Ok(now) = app.cursor_position() {
+                let (dx, dy) = ((now.x - start.x).round() as i32, (now.y - start.y).round() as i32);
+                let handle = if area.is_recording { "move" } else { handle.as_str() };
+                let rect = area_dragged(&area.rect, handle, dx, dy, &desktop);
+                if rect != last {
+                    last = rect;
+                    area_moved(&app, &shell, rect);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    });
+}
+
+#[tauri::command]
+fn record_area_drag_end(shell: tauri::State<'_, Arc<Shell>>) {
+    shell.state().area_drag_seq += 1;
+}
+
+/// the rectangle as a drag from a handle leaves it: moved, or an edge or a corner pulled; kept on the
+/// desktop, at least 32 pixels wide and high
+fn area_dragged(rect: &Rect, handle: &str, dx: i32, dy: i32, desktop: &Rect) -> Rect {
+    const LEAST: i32 = 32;
+    if handle == "move" {
+        let x = (rect.x + dx).clamp(desktop.x, (desktop.right() - rect.width as i32).max(desktop.x));
+        let y = (rect.y + dy).clamp(desktop.y, (desktop.bottom() - rect.height as i32).max(desktop.y));
+        return Rect::new(x, y, rect.width, rect.height);
+    }
+    let (mut left, mut top, mut right, mut bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
+    if handle.contains('w') {
+        left = (left + dx).clamp(desktop.x, right - LEAST);
+    }
+    if handle.contains('e') {
+        right = (right + dx).clamp(left + LEAST, desktop.right());
+    }
+    if handle.contains('n') {
+        top = (top + dy).clamp(desktop.y, bottom - LEAST);
+    }
+    if handle.contains('s') {
+        bottom = (bottom + dy).clamp(top + LEAST, desktop.bottom());
+    }
+    Rect::new(left, top, (right - left) as u32, (bottom - top) as u32)
+}
+
+/// the area at another place: its windows follow, and a recording reads there from its next frame
+fn area_moved(app: &AppHandle, shell: &Shell, rect: Rect) {
+    let is_recording = {
+        let mut state = shell.state();
+        let Some(area) = state.record_area.as_mut() else { return };
+        area.rect = rect;
+        area.is_recording
+    };
+    let rect = if is_recording {
+        let state = shell.core.call("record/move", &json!({ "x": rect.x, "y": rect.y }));
+        let moved = Rect::of(&state["data"]["rect"]).unwrap_or(rect);
+        if let Some(area) = shell.state().record_area.as_mut() {
+            area.rect = moved;
+        }
+        moved
+    } else {
+        rect
+    };
+    area_place(app, &rect);
+    let view = area_view(&RecordArea { rect, is_recording });
+    let _ = app.emit_to(RECORD_FRAME, "scap:area", view.clone());
+    let _ = app.emit_to(RECORD_BAR, "scap:area", view);
+}
+
 fn record_start(app: &AppHandle, shell: &Shell, rect: Rect, was_main_hidden: bool) {
     let Some(state) = core_ask(app, shell, "record/start", json!({ "rect": rect.view() })) else {
+        shell.state().record_area = None;
+        record_windows_close(app);
         if was_main_hidden {
             main_show(app);
         }
         return;
     };
-    shell.state().was_main_hidden_for_record = was_main_hidden;
-    let _ = app.emit_to(MAIN, "scap:record", state.clone());
     // the rectangle as it is recorded (an mp4 has an even width and height)
     let rect = Rect::of(&state["rect"]).unwrap_or(rect);
-    record_windows_close(app);
-    // a line around the rectangle, outside it; the pointer passes through it
-    let line = 2;
-    if let Ok(frame) = WebviewWindowBuilder::new(app, RECORD_FRAME, WebviewUrl::App("record.html?frame=1".into()))
-        .title("Screen Capture: recording")
-        .decorations(false)
-        .transparent(true)
-        .resizable(false)
-        .shadow(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .focused(false)
-        .visible(false)
-        .content_protected(true)
-        .build()
     {
-        window_plain(&frame);
-        let _ = frame.set_ignore_cursor_events(true);
-        overlay_place(&frame, &Rect::new(rect.x - line, rect.y - line, rect.width + 2 * line as u32, rect.height + 2 * line as u32));
-        let _ = frame.show();
+        let mut state = shell.state();
+        state.was_main_hidden_for_record = was_main_hidden;
+        state.record_area = Some(RecordArea { rect, is_recording: true });
     }
-    // the bar under the rectangle, or inside its bottom when the screen ends there
-    let screen_list = capture::screen_list().unwrap_or_default();
-    let screen = capture::screen_at(&screen_list, rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2).cloned();
-    let scale = screen.as_ref().map(|screen| screen.scale).unwrap_or(1.0);
-    let (bar_width, bar_height) = ((300.0 * scale) as u32, (40.0 * scale) as u32);
-    let gap = (8.0 * scale) as i32;
-    let bounds = screen.map(|screen| screen.rect).unwrap_or(rect);
-    let below = rect.bottom() + gap;
-    let y = if below + bar_height as i32 <= bounds.bottom() { below } else { rect.bottom() - gap - bar_height as i32 };
-    let x = rect.x.clamp(bounds.x, (bounds.right() - bar_width as i32).max(bounds.x));
-    if let Ok(bar) = WebviewWindowBuilder::new(app, RECORD_BAR, WebviewUrl::App("record.html".into()))
-        .title("Screen Capture: recording")
-        .decorations(false)
-        .transparent(true)
-        .resizable(false)
-        .shadow(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .visible(false)
-        .content_protected(true)
-        .build()
-    {
-        window_plain(&bar);
-        overlay_place(&bar, &Rect::new(x, y, bar_width, bar_height));
-        let _ = bar.show();
-    }
+    let _ = app.emit_to(MAIN, "scap:record", state.clone());
+    area_show(app, RecordArea { rect, is_recording: true });
 }
 
 fn record_stop(app: &AppHandle) {
     let shell = shell_of(app);
+    shell.state().record_area = None;
     record_windows_close(app);
     let answer = core_ask(app, &shell, "record/stop", json!({}));
     let _ = app.emit_to(MAIN, "scap:record", Value::Null);
@@ -511,8 +771,13 @@ fn command_do(app: &AppHandle, api: &str, params: &Value) {
         "capture/window" => capture_direct(app, "window"),
         "capture/repeat" => capture_direct(app, "repeat"),
         "record/toggle" => {
+            let area = shell.state().record_area;
             if shell.core.is_recording() {
                 record_stop(app);
+            } else if let Some(area) = area {
+                // the area on the screen, adjusted: Start
+                let was_hidden = shell.state().was_main_hidden_for_record;
+                record_start(app, &shell, area.rect, was_hidden);
             } else {
                 overlay_begin(app, "record");
             }
@@ -678,24 +943,37 @@ fn file_respond(core: &Api, request: &tauri::http::Request<Vec<u8>>) -> tauri::h
         Err(error) => respond(404, "text/plain; charset=utf-8", error.message.into_bytes()),
         Ok(FileGot::Bytes(content_type, bytes)) => respond(200, &content_type, bytes.to_vec()),
         Ok(FileGot::Path(content_type, file)) => {
-            let Ok(bytes) = std::fs::read(&file) else { return respond(404, "text/plain", Vec::new()) };
-            // a part of a file asked for (a video played from its middle): bytes=from-to
-            let range = request.headers().get("Range").and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("bytes=")).and_then(|value| value.split_once('-')).and_then(|(from, to)| {
-                let from: usize = from.parse().ok()?;
-                let to: usize = if to.is_empty() { bytes.len().saturating_sub(1) } else { to.parse().ok()? };
-                (from <= to && from < bytes.len()).then_some((from, to.min(bytes.len() - 1)))
-            });
-            match range {
-                Some((from, to)) => tauri::http::Response::builder()
-                    .status(206)
-                    .header("Content-Type", content_type.as_str())
-                    .header("Access-Control-Allow-Origin", "*")
-                    .header("Accept-Ranges", "bytes")
-                    .header("Content-Range", format!("bytes {from}-{to}/{}", bytes.len()))
-                    .body(bytes[from..=to].to_vec())
-                    .unwrap_or_default(),
-                None => respond(200, &content_type, bytes),
+            // a part of a file asked for (a video played from its middle, sought in): bytes=from-to. Only
+            // that part is read, and a part asked for to the end is given a piece at a time, so a long video
+            // is never read whole to be played
+            let asked = request.headers().get("Range").and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("bytes=")).and_then(|value| value.split_once('-'));
+            let Some((from, to)) = asked else {
+                return match std::fs::read(&file) {
+                    Ok(bytes) => respond(200, &content_type, bytes),
+                    Err(_) => respond(404, "text/plain", Vec::new()),
+                };
+            };
+            let Ok(mut handle) = std::fs::File::open(&file) else { return respond(404, "text/plain", Vec::new()) };
+            let length = handle.metadata().map(|meta| meta.len()).unwrap_or(0);
+            const PIECE: u64 = 4 << 20;
+            let from: u64 = from.parse().unwrap_or(0);
+            let to: u64 = if to.is_empty() { (from + PIECE - 1).min(length.saturating_sub(1)) } else { to.parse::<u64>().unwrap_or(0).min(length.saturating_sub(1)) };
+            if from > to || from >= length {
+                return tauri::http::Response::builder().status(416).header("Content-Range", format!("bytes */{length}")).header("Access-Control-Allow-Origin", "*").body(Vec::new()).unwrap_or_default();
             }
+            let mut bytes = vec![0u8; (to - from + 1) as usize];
+            use std::io::{Read, Seek, SeekFrom};
+            if handle.seek(SeekFrom::Start(from)).and_then(|_| handle.read_exact(&mut bytes)).is_err() {
+                return respond(404, "text/plain", Vec::new());
+            }
+            tauri::http::Response::builder()
+                .status(206)
+                .header("Content-Type", content_type.as_str())
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Range", format!("bytes {from}-{to}/{length}"))
+                .body(bytes)
+                .unwrap_or_default()
         }
     }
 }
@@ -758,13 +1036,26 @@ fn tray_make(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    let core = match Api::open(&data_dir()) {
+    // started again by the app itself (its data moved): the old process ends first
+    let arg_list: Vec<String> = std::env::args().collect();
+    if let Some(pid) = arg_list.iter().position(|arg| arg == "--after").and_then(|at| arg_list.get(at + 1)).and_then(|pid| pid.parse::<u32>().ok()) {
+        scap::process::process_wait(pid, Duration::from_secs(15));
+    }
+    let (data_dir, location) = data_location();
+    // the data of a folder left, removed now that nothing reads it
+    for left in scap::data_dir::pending_take(&location.default_dir) {
+        if left != data_dir {
+            let _ = scap::data_dir::workspace_remove(&left, &location.default_dir);
+        }
+    }
+    let core = match Api::open(&data_dir) {
         Ok(core) => Arc::new(core),
         Err(error) => {
-            eprintln!("Screen Capture could not open its data folder {}: {}", data_dir().display(), error.message);
+            eprintln!("Screen Capture could not open its data folder {}: {}", data_dir.display(), error.message);
             std::process::exit(1);
         }
     };
+    core.location_set(location);
     let shell = Arc::new(Shell { core, state: Mutex::new(State::default()) });
     // started hidden (--hidden: when it starts with the system), the app is its tray and its keys
     let is_hidden = std::env::args().any(|arg| arg == "--hidden");
@@ -800,7 +1091,7 @@ fn main() {
         )
         .manage(shell)
         .register_uri_scheme_protocol("scap", |context, request| file_respond(&shell_of(context.app_handle()).core, &request))
-        .invoke_handler(tauri::generate_handler![api_call, api_call_bytes, command_run, overlay_loaded, overlay_ready, overlay_done, overlay_cancel, hotkey_global_state, tray_words_set])
+        .invoke_handler(tauri::generate_handler![api_call, api_call_bytes, command_run, overlay_loaded, overlay_ready, overlay_done, overlay_cancel, hotkey_global_state, tray_words_set, data_change, record_area_cancel, record_area_state, record_area_drag, record_area_drag_end])
         .setup(move |app| {
             let handle = app.handle().clone();
             // --quit with no copy running: nothing to quit, nothing made

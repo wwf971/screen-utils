@@ -20,6 +20,7 @@ use crate::capture::{self, Frame, Rect};
 use crate::error::{Result, conflict, external, invalid};
 
 mod gif;
+pub mod trim;
 #[cfg(windows)]
 mod mp4_win;
 
@@ -70,6 +71,9 @@ pub struct RecordOption {
     pub path: PathBuf,
     /// megabits a second of an mp4 (0: by the size of the rectangle)
     pub bitrate_mbps: f64,
+    /// seconds from one key frame of an mp4 to the next, where a cut without encoding may be made (0: as
+    /// the encoder chooses)
+    pub key_frame_seconds: f64,
 }
 
 /// what takes the frames of a recording; made and used by the recording thread alone
@@ -83,7 +87,7 @@ fn encoder_make(option: &RecordOption, width: u32, height: u32) -> Result<Box<dy
     match option.format {
         RecordFormat::Gif => Ok(Box::new(gif::GifEncoder::new(&option.path, width, height)?)),
         #[cfg(windows)]
-        RecordFormat::Mp4 => Ok(Box::new(mp4_win::Mp4Encoder::new(&option.path, width, height, option.fps, option.bitrate_mbps)?)),
+        RecordFormat::Mp4 => Ok(Box::new(mp4_win::Mp4Encoder::new(&option.path, width, height, option.fps, option.bitrate_mbps, option.key_frame_seconds)?)),
         #[cfg(not(windows))]
         RecordFormat::Mp4 => Err(invalid("an mp4 is written by the encoder of Windows: this machine writes a gif")),
     }
@@ -91,6 +95,8 @@ fn encoder_make(option: &RecordOption, width: u32, height: u32) -> Result<Box<dy
 
 #[derive(Default)]
 struct Shared {
+    /// where the rectangle stands now (its top left on the desktop): moved while it records
+    origin: Mutex<(i32, i32)>,
     is_stop: AtomicBool,
     is_paused: AtomicBool,
     frame_count: AtomicU64,
@@ -129,6 +135,9 @@ impl Recorder {
             std::fs::create_dir_all(dir)?;
         }
         let shared = Arc::new(Shared::default());
+        if let Ok(mut origin) = shared.origin.lock() {
+            *origin = (rect.x, rect.y);
+        }
         let (ready_tell, ready) = std::sync::mpsc::channel::<Result<()>>();
         let (thread_option, thread_shared) = (option.clone(), Arc::clone(&shared));
         let thread = std::thread::Builder::new()
@@ -155,6 +164,14 @@ impl Recorder {
 
     pub fn path(&self) -> &Path {
         &self.option.path
+    }
+
+    /// the rectangle moved to another place while it records, its size kept: the next frame is read there
+    pub fn move_to(&mut self, x: i32, y: i32) {
+        if let Ok(mut origin) = self.shared.origin.lock() {
+            *origin = (x, y);
+        }
+        self.rect = Rect::new(x, y, self.rect.width, self.rect.height);
     }
 
     pub fn state(&self) -> Value {
@@ -243,9 +260,11 @@ fn record_run(option: RecordOption, rect: Rect, shared: Arc<Shared>, ready_tell:
         }
         recorded += now - last;
         last = now;
+        // where the rectangle stands now: a person may move it while it records
+        let now_rect = shared.origin.lock().map(|origin| Rect::new(origin.0, origin.1, rect.width, rect.height)).unwrap_or(rect);
         let read = match frame.take() {
             Some(read) => Ok(read),
-            None => capture::grab(&rect, option.with_pointer),
+            None => capture::grab(&now_rect, option.with_pointer),
         };
         let written = read.and_then(|read| encoder.frame(&read, recorded.as_millis() as u64));
         if let Err(error) = written {
@@ -278,7 +297,7 @@ mod tests {
             return;
         }
         let path = std::env::temp_dir().join(format!("scap-record-test-{}.gif", std::process::id()));
-        let recorder = Recorder::start(RecordOption { rect: Rect::new(0, 760, 320, 120), fps: 20, with_pointer: false, format: RecordFormat::Gif, path: path.clone(), bitrate_mbps: 0.0 }).unwrap();
+        let recorder = Recorder::start(RecordOption { rect: Rect::new(0, 760, 320, 120), fps: 20, with_pointer: false, format: RecordFormat::Gif, path: path.clone(), bitrate_mbps: 0.0, key_frame_seconds: 0.0 }).unwrap();
         std::thread::sleep(Duration::from_millis(400));
         recorder.pause_set(true);
         std::thread::sleep(Duration::from_millis(200));
@@ -289,6 +308,6 @@ mod tests {
         assert!(done["frameCount"].as_u64().unwrap() >= 3, "{done}");
         assert!(done["size"].as_u64().unwrap() > 100);
         let _ = std::fs::remove_file(path);
-        assert!(Recorder::start(RecordOption { rect: Rect::new(0, 0, 8, 8), fps: 10, with_pointer: false, format: RecordFormat::Gif, path: std::env::temp_dir().join("scap-none.gif"), bitrate_mbps: 0.0 }).is_err());
+        assert!(Recorder::start(RecordOption { rect: Rect::new(0, 0, 8, 8), fps: 10, with_pointer: false, format: RecordFormat::Gif, path: std::env::temp_dir().join("scap-none.gif"), bitrate_mbps: 0.0, key_frame_seconds: 0.0 }).is_err());
     }
 }

@@ -7,7 +7,7 @@
 | what | |
 | --- | --- |
 | `api_call { name, param }`, `api_call_bytes` (the bytes are the body, the name and the value come in headers) | an api of the core, run apart from the windows. Four names are answered by the window before the core is asked: `shell/clipboard/copy` (bytes: a PNG put on the clipboard), `shell/clipboard/paste` (an image of the clipboard made a tab), `shell/clipboard/copyText` (bytes: a text, UTF-8, put on the clipboard: the shapes copied), `shell/clipboard/text` (`{ text }`: what the clipboard holds as a text, empty when none). After `hotkey/set` and `config/import` the keys of the system are registered again |
-| `scap:` (`http://scap.localhost/` on Windows) | the files of the core (`file/{place}`), a part of a file when a part is asked (a video played from its middle), readable by a canvas of the pages (`Access-Control-Allow-Origin`) |
+| `scap:` (`http://scap.localhost/` on Windows) | the files of the core (`file/{place}`), a part of a file when a part is asked (a video played or sought from its middle: only that part is read, an open-ended part given 4 MiB at a time, so a long video is never read whole), readable by a canvas of the pages (`Access-Control-Allow-Origin`) |
 | `command_run { api, params }` | a command of the whole app ([scap_impl_hotkey.md](scap_impl_hotkey.md#commands)): from a page, the tray, a key of the system |
 | `scap:session`, `scap:record`, `scap:notice`, `scap:command` | what the window tells the editor: the session after a capture, the state of a recording, something to say, a command to run |
 
@@ -35,7 +35,14 @@ a key, the tray, a button ──► command_do("capture/region")
 
 ## A recording
 
-`record/toggle`: a rectangle is chosen as for a capture (the frozen screens let go), `record/start`, then two windows: `record-frame`, a line around the rectangle as it is recorded, which lets the pointer through; `record-bar`, under the rectangle (inside its bottom when the screen ends there). Both are kept out of what is read of the screen (`content_protected`), so neither is in the video. The same command, the bar's *Stop* or the tray ends it: the windows closed, `record/stop`, the editor told and shown.
+`record/toggle`: a rectangle is chosen as for a capture (the frozen screens let go). **The area** (`RecordArea { rect, isRecording }`) is then two windows: `record-frame`, the rectangle and an edge of 10 page pixels around it, with the line just outside the rectangle; `record-bar`, under the rectangle (inside its bottom when the screen ends there). Both are kept out of what is read of the screen (`content_protected`), so neither is in the video.
+
+- `record.startMode` `instant`: `record/start` at once. `ready`: the area stays, not recording; the frame's handles pull its edges and corners, its edge moves it; the bar says its size, *Start* (`record/toggle` again, or the key) and *Cancel* (`record_area_cancel`, Escape).
+- **While it records the area is moved, its size kept** (the video's): the frame's edge or the bar's grip ✥ drags it, `record/move` changes where the next frame is read. A frame is read from the whole desktop (`GetDC(None)`), so the rectangle goes anywhere across screens; what lies between screens is black; it is kept inside the rectangle holding every screen.
+- **The frame lets the pointer through inside the rectangle** (Windows: its window is a ring, `window_ring`, `SetWindowRgn`), so what is under it stays usable; elsewhere the frame lets the pointer through whole and the bar's grip moves it.
+- **A drag is the window's** (`record_area_drag { handle }`): it follows the pointer of the system (`cursor_position`, the pixels of the desktop) every 15 ms until the button is let go (`record_area_drag_end` from the page, or the button seen up, `GetAsyncKeyState`), across screens of any scaling; the page only says where it began.
+
+The same command, the bar's *Stop* or the tray ends it: the windows closed, `record/stop`, the editor told and shown.
 
 ## The tray, the keys, the clipboard
 
@@ -45,7 +52,9 @@ a key, the tray, a button ──► command_do("capture/region")
 
 ## The data folder
 
-`SCAP_DATA_DIR`; else, developed (a debug build), `data-dev/` of the repository, kept out of git; delivered, **the folder `data` beside the folder of the executable** (`{exe dir}/../data`): a delivery replaces the folder of the executable and never the data. The core opens its workspace there before any window is made; a data folder that cannot be opened ends the app, saying why.
+`SCAP_DATA_DIR`; else where `data-location.yaml` of the default folder says; else, developed (a debug build), `data-dev/` of the repository, kept out of git; delivered, **the folder `data` beside the folder of the executable** (`{exe dir}/../data`): a delivery replaces the folder of the executable and never the data ([scap_core.md](scap_core.md#the-data-folder)). The core opens its workspace there before any window is made; a data folder that cannot be opened ends the app, saying why. At its start the window first waits for the process it replaces (`--after pid`), then removes the data a person chose to delete when they moved it (`removePending`).
+
+`data_change { path, start, old }` (the settings): the path read, the current data copied and checked (`start: current`), the location written, and the app started again (`app_restart`: a new process told `--after` this one, then this one quits, taking its icon out of the tray).
 
 ## What the pages may ask
 

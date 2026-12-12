@@ -179,6 +179,24 @@ pub fn pointer_position() -> (i32, i32) {
 
 /// a window of the app shown and hidden at once, without the fading the system gives a window: a
 /// window hidden for a capture is gone from the screen the moment it is hidden
+pub fn window_ring(handle: isize, width: u32, height: u32, margin: u32) {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, RGN_DIFF, SetWindowRgn};
+    let (width, height, margin) = (width as i32, height as i32, margin as i32);
+    unsafe {
+        let outer = CreateRectRgn(0, 0, width, height);
+        let inner = CreateRectRgn(margin, margin, (width - margin).max(margin), (height - margin).max(margin));
+        let _ = CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF);
+        let _ = DeleteObject(HGDIOBJ(inner.0));
+        // the system owns the region from now on
+        let _ = SetWindowRgn(HWND(handle as *mut c_void), Some(outer), true);
+    }
+}
+
+pub fn mouse_left_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+}
+
 pub fn window_plain(handle: isize) {
     let disabled = BOOL(1);
     unsafe {

@@ -81,11 +81,13 @@ fn captures_are_tabs_kept_closed_and_reopened() {
     assert_eq!(session["tabList"].as_array().unwrap().len(), 3);
     assert_eq!(session["number"], json!(3));
 
-    // only what falls off the end of the closed tabs is removed for good
+    // what falls off the end of the closed tabs is released: never saved, into the trash; emptied, gone
     ask(&api, "config/set", json!({ "key": "tab.closedKeepCount", "value": 1 }));
     ask(&api, "tab/closeAll", json!({}));
     let session = ask(&api, "session/get", json!({}));
     assert_eq!(session["closedList"].as_array().unwrap().len(), 1);
+    assert_eq!(session["trashList"].as_array().unwrap().len(), 2);
+    ask(&api, "trash/clear", json!({}));
     assert!(matches!(api.file_get(&format!("capture/{first_id}/head")), Err(_)) || matches!(api.file_get(&format!("capture/{second_id}/head")), Err(_)));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -282,12 +284,9 @@ fn the_file_of_a_capture_is_deleted_and_the_capture_stays() {
     assert_eq!(tab["id"], json!(id));
     assert!(tab["saved"].is_null());
     assert_eq!(tab["deleted"]["path"], json!(path.to_string_lossy()));
-    assert_eq!((tab["isFileFound"].clone(), tab["isDirty"].clone()), (json!(false), json!(false)));
+    // its file gone, it holds what no file holds: unsaved
+    assert_eq!((tab["isFileFound"].clone(), tab["isDirty"].clone()), (json!(false), json!(true)));
     assert_eq!(refused(&api, "capture/file/delete", json!({ "id": id })), -3);
-    // a change after it is something no file holds
-    let drawn = ask(&api, "capture/state/set", json!({ "id": id, "annotationList": [{ "id": "a", "kind": "rect", "x": 1, "y": 2, "w": 30, "h": 20, "color": "#e7000b", "width": 3 }] }));
-    assert_eq!(drawn["session"]["tabList"][0]["isDirty"], json!(true));
-    ask(&api, "capture/state/set", json!({ "id": id, "annotationList": [] }));
 
     // Save writes it again where it was
     assert_eq!(ask(&api, "capture/save/plan", json!({ "id": id }))["path"], json!(path.to_string_lossy()));
@@ -295,8 +294,125 @@ fn the_file_of_a_capture_is_deleted_and_the_capture_stays() {
     assert!(path.is_file());
     assert!(again["session"]["tabList"][0]["deleted"].is_null());
 
-    // a file taken away outside the app: said, nothing changed
+    // a file taken away outside the app: said, and unsaved
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(ask(&api, "session/get", json!({}))["tabList"][0]["isFileFound"], json!(false));
+    let gone = ask(&api, "session/get", json!({}));
+    assert_eq!((gone["tabList"][0]["isFileFound"].clone(), gone["tabList"][0]["isDirty"].clone()), (json!(false), json!(true)));
     assert_eq!(refused(&api, "capture/file/delete", json!({ "id": id })), -2);
+    // forgotten: bound to no file, the file left as it is
+    ask(&api, "capture/save", json!({ "id": id }));
+    let forgotten = ask(&api, "capture/forget", json!({ "id": id }));
+    assert!(forgotten["session"]["tabList"][0]["saved"].is_null() && path.is_file());
+    assert_eq!(forgotten["session"]["tabList"][0]["isDirty"], json!(true));
+    assert_eq!(refused(&api, "capture/forget", json!({ "id": id })), -3);
+
+    // a recording moved while it records: the same size, another place, kept on the desktop
+    ask(&api, "config/set", json!({ "key": "record.format", "value": "gif" }));
+    ask(&api, "record/start", json!({ "rect": { "x": 0, "y": 600, "width": 160, "height": 80 }, "fps": 20 }));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let moved = ask(&api, "record/move", json!({ "x": 300, "y": 640 }));
+    assert_eq!(moved["rect"], json!({ "x": 300, "y": 640, "width": 160, "height": 80 }));
+    let kept = ask(&api, "record/move", json!({ "x": -5000, "y": 100000 }));
+    assert_eq!((kept["rect"]["x"].as_i64(), kept["rect"]["width"].as_u64()), (Some(0), Some(160)));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let stopped = ask(&api, "record/stop", json!({}));
+    assert!(stopped["session"]["tabList"].as_array().unwrap().iter().any(|tab| tab["kind"] == json!("record")));
+    assert_eq!(refused(&api, "record/move", json!({ "x": 0, "y": 0 })), -3);
+
+    // a recording's file too: the tab stays, saying where its file was
+    ask(&api, "record/start", json!({ "rect": { "x": 0, "y": 700, "width": 160, "height": 80 }, "fps": 20 }));
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let recorded = ask(&api, "record/stop", json!({}));
+    let record_id = recorded["id"].as_str().unwrap().to_string();
+    let video = PathBuf::from(recorded["session"]["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == json!(record_id)).unwrap()["saved"]["path"].as_str().unwrap());
+    assert!(video.is_file());
+    let deleted = ask(&api, "capture/file/delete", json!({ "id": record_id }));
+    assert!(!video.exists());
+    let tab = deleted["session"]["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == json!(record_id)).unwrap().clone();
+    assert_eq!((tab["isFileFound"].clone(), tab["deleted"]["path"].clone()), (json!(false), json!(video.to_string_lossy())));
+}
+
+#[test]
+fn a_capture_released_is_gone_when_a_file_holds_it_else_in_the_trash() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("release");
+    let api = Api::open(&dir).unwrap();
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": dir.join("saved").to_string_lossy() }));
+    let take = || ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 0, "y": 0, "width": 120, "height": 90 } }))["id"].as_str().unwrap().to_string();
+    let (saved_id, unsaved_id, changed_id) = (take(), take(), take());
+    ask(&api, "capture/save", json!({ "id": saved_id }));
+    ask(&api, "capture/save", json!({ "id": changed_id }));
+    ask(&api, "capture/state/set", json!({ "id": changed_id, "annotationList": [{ "id": "a", "kind": "rect", "x": 1, "y": 2, "w": 30, "h": 20, "color": "#e7000b", "width": 3 }] }));
+
+    let released = ask(&api, "tab/release", json!({ "idList": [saved_id, unsaved_id, changed_id] }));
+    let to_of = |id: &str| released["releasedList"].as_array().unwrap().iter().find(|one| one["id"] == json!(id)).unwrap()["to"].as_str().unwrap().to_string();
+    // saved and unchanged: its file holds it; never saved, or changed since: into the trash
+    assert_eq!((to_of(&saved_id).as_str(), to_of(&unsaved_id).as_str(), to_of(&changed_id).as_str()), ("gone", "trash", "trash"));
+    assert_eq!(released["session"]["tabList"].as_array().unwrap().len(), 0);
+    let trash: Vec<String> = released["session"]["trashList"].as_array().unwrap().iter().map(|one| one["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(trash, vec![changed_id.clone(), unsaved_id.clone()]);
+    // the trash outlives a restart; restored, a capture is a tab again with its image
+    drop(api);
+    let api = Api::open(&dir).unwrap();
+    let restored = ask(&api, "trash/restore", json!({ "id": unsaved_id }));
+    assert_eq!(restored["session"]["activeId"], json!(unsaved_id));
+    assert_eq!(restored["session"]["trashList"].as_array().unwrap().len(), 1);
+    assert!(matches!(api.file_get(&format!("capture/{unsaved_id}/head")), Ok(FileGot::Path(..))));
+    // a closed tab falling off the closed tabs goes by the same rule
+    ask(&api, "config/set", json!({ "key": "tab.closedKeepCount", "value": 0 }));
+    let closed = ask(&api, "tab/close", json!({ "id": unsaved_id }));
+    assert_eq!(closed["session"]["closedList"].as_array().unwrap().len(), 0);
+    assert_eq!(closed["session"]["trashList"].as_array().unwrap().len(), 2);
+    // emptied: gone for good
+    assert_eq!(ask(&api, "trash/clear", json!({}))["count"].as_u64(), Some(2));
+    assert_eq!(ask(&api, "session/get", json!({}))["trashList"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn a_recording_is_edited_kept_cut_and_forgotten() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("video");
+    let api = Api::open(&dir).unwrap();
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": dir.join("saved").to_string_lossy() }));
+    ask(&api, "config/set", json!({ "key": "record.format", "value": "gif" }));
+    ask(&api, "record/start", json!({ "rect": { "x": 0, "y": 700, "width": 120, "height": 60 }, "fps": 20 }));
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    let id = ask(&api, "record/stop", json!({}))["id"].as_str().unwrap().to_string();
+    let info = ask(&api, "capture/video/info", json!({ "id": id }));
+    assert_eq!(info["hasSound"], json!(false));
+    // the edit is kept, across a restart; this one to the frame, encoded again
+    ask(&api, "capture/videoEdit/set", json!({ "id": id, "edit": { "startMs": 100, "endMs": 400, "isLossless": false } }));
+    drop(api);
+    let api = Api::open(&dir).unwrap();
+    let tab_of = |session: &Value| session["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == json!(id)).cloned().unwrap();
+    assert_eq!(tab_of(&ask(&api, "session/get", json!({})))["videoEdit"], json!({ "startMs": 100, "endMs": 400, "isLossless": false }));
+    // as a new file: bound to it, the old one left, the edit cleared
+    let old = PathBuf::from(tab_of(&ask(&api, "session/get", json!({})))["saved"]["path"].as_str().unwrap());
+    let cut = ask(&api, "capture/video/apply", json!({ "id": id, "mode": "new" }));
+    let new = PathBuf::from(cut["path"].as_str().unwrap());
+    assert!(old.is_file() && new.is_file() && new != old && new.to_string_lossy().contains("_cut"));
+    let tab = tab_of(&cut["session"]);
+    assert!(tab["videoEdit"].is_null());
+    assert_eq!(tab["record"]["path"], json!(new.to_string_lossy()));
+    assert!((250..=350).contains(&tab["record"]["timeMs"].as_u64().unwrap()), "{tab}");
+    // over the same file, without encoding (the default): from border to border, a frame of a gif each
+    let border_list = ask(&api, "capture/video/info", json!({ "id": id }))["borderList"].clone();
+    ask(&api, "capture/videoEdit/set", json!({ "id": id, "edit": { "startMs": 0, "endMs": 150 } }));
+    let over = ask(&api, "capture/video/apply", json!({ "id": id, "mode": "replace" }));
+    assert_eq!(over["path"], json!(new.to_string_lossy()));
+    assert!(new.is_file() && !dir.join("saved").read_dir().unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().contains(".cutting.")));
+    let end_ms = over["video"]["endMs"].as_u64().unwrap();
+    assert!(over["video"]["isLossless"] == json!(true) && end_ms >= 150 && border_list.as_array().unwrap().contains(&json!(end_ms)), "{} {border_list}", over["video"]);
+    assert_eq!(tab_of(&over["session"])["record"]["timeMs"].as_u64().unwrap(), end_ms);
+    // forgotten: out of the app, with its edit; its file left
+    ask(&api, "capture/videoEdit/set", json!({ "id": id, "edit": { "startMs": 0, "endMs": 100 } }));
+    let forgotten = ask(&api, "capture/forget", json!({ "id": id }));
+    assert_eq!(forgotten["isRemoved"], json!(true));
+    assert!(!forgotten["session"]["tabList"].as_array().unwrap().iter().any(|tab| tab["id"] == json!(id)));
+    assert!(new.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
 }

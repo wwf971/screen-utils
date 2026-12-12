@@ -152,6 +152,24 @@ pub fn window_plain(handle: isize) {
     let _ = handle;
 }
 
+/// A window of the app made a ring: only its edge, `margin` wide, is the window, so what is pressed inside
+/// it reaches the windows under it (the frame of a recording, its handles on the edge). Windows alone;
+/// elsewhere the window stays whole.
+pub fn window_ring(handle: isize, width: u32, height: u32, margin: u32) {
+    #[cfg(windows)]
+    win::window_ring(handle, width, height, margin);
+    #[cfg(not(windows))]
+    let _ = (handle, width, height, margin);
+}
+
+/// whether the left button of the mouse is held down now (Windows; elsewhere: unknown, None)
+pub fn mouse_left_down() -> Option<bool> {
+    #[cfg(windows)]
+    return Some(win::mouse_left_down());
+    #[cfg(not(windows))]
+    None
+}
+
 /// the screen holding a point, else the primary one, else the first
 pub fn screen_at(screen_list: &[Screen], x: i32, y: i32) -> Option<&Screen> {
     screen_list.iter().find(|screen| screen.rect.contains(x, y)).or_else(|| screen_list.iter().find(|screen| screen.is_primary)).or_else(|| screen_list.first())

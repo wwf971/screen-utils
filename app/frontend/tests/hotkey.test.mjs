@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { hotkeyParse } from '@react-doc/hotkey';
-import { keyListByApi, ownBindingList, tableBuild } from '../src/hotkey.js';
+import { keyListByApi, keyRowMatches, ownBindingList, tableBuild } from '../src/hotkey.js';
 
 const cases = JSON.parse(fs.readFileSync(new URL('../../../core/tests/fixture/hotkey-case.json', import.meta.url), 'utf8'));
 
@@ -54,4 +54,19 @@ test('a key changed unbinds the default one and binds the new one; the stack the
   assert.deepEqual(after['edit/undo'].map((one) => one.key).sort(), ['ctrl+y', 'ctrl+z']);
   assert.deepEqual(after['edit/redo'].map((one) => one.key), ['ctrl+shift+z']);
   assert.equal(after['file/save'], undefined);
+});
+
+test('a row of the keys is found by its name or by a key however it is written', () => {
+  const row = { nameList: ['Reopen the closed tab', 'タブを再び開く', 'Tab', 'tab/restore'], keyList: ['ctrl+shift+t', 'Ctrl+Shift+T'] };
+  for (const text of ['', 'reopen', 'closed tab', 'タブ', 'tab/restore', 'Ctrl+Shift+T', 'ctrl shift t', 'CTRL+SHIFT+T', 'ctrl+shift']) assert.ok(keyRowMatches(text, row), text);
+  for (const text of ['close all', 'ctrl+t', 'ctrl+d', 'shift+t']) assert.ok(!keyRowMatches(text, row), text);
+  // a key alone is not a prefix of every key that begins with its modifier
+  assert.ok(!keyRowMatches('ctrl+d', { nameList: ['Save'], keyList: ['ctrl+s', 'Ctrl+S'] }));
+});
+
+test('a key typed as the grammar writes it finds the key as this machine means it', () => {
+  const row = { nameList: ['Select nothing'], keyList: ['mod+d'] };
+  assert.ok(keyRowMatches('cmd+d', row, true));
+  assert.ok(keyRowMatches('Ctrl+D', row, false));
+  assert.ok(!keyRowMatches('ctrl+d', row, true));
 });

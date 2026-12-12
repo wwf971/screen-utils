@@ -39,14 +39,16 @@ imageVersion: w7mpxfvxwj4    # the version of its image that is shown
 annotationList: []           # what is drawn over the image, in the pixels of the image, in the order drawn
 saved: { path: C:\…\20261212_02252200+09.png, time: …, stamp: … }   # absent: never saved, or its file deleted
 deleted: { path: C:\…\20261212_02252200+09.png, time: …, stamp: … } # its file deleted by a person (absent: never)
+videoEdit: { startMs, endMs, isLossless, isSoundRemoved }  # of a recording: what its edit keeps, until applied (absent: none, the default: lossless)
 ```
 
 - **The name is made once, when the capture is taken**, from the format and the zone set then ([The file name format](#the-file-name-format)): the time in it is the time of the capture, never the time of the save. A format changed later names the captures taken later.
 - **The image is never changed in place.** A cut, a new size, what is drawn made part of the image: each writes a new version of the item `capture.{id}.image`, and the capture names the version shown. Undo names an earlier version again (the asset layer's checkout): nothing is recomputed.
 - **What is drawn over the image stays apart from it** (`annotationList`) until a person makes it part of the image: a shape is moved or removed as long as it is one. The picture that is saved or copied is the image with the shapes over it, drawn by the page that shows it, so what is seen is what is written.
-- **Whether it holds something no file holds** (`isDirty`, the mark on its tab) is said, never kept: the capture was never saved, or what it looks like now (`stamp`: the version of its image and what is drawn over it) is not what was saved.
+- **Whether it holds something no file holds** (`isDirty`, the red ◆ on its tab and before its path in the status bar) is said, never kept: the picture was never saved, what it looks like now (`stamp`: the version of its image and what is drawn over it) is not what was saved, or its file is deleted or gone (`isFileFound`, read whenever the session is read).
+- <a id="forget"></a>**Forget** (`capture/forget`) ends what binds a capture to its file, the file left as it is: a picture is bound to no file from then on (its image kept, it holds what no file holds: Save asks where); a recording, which the app keeps nothing of but its file, leaves the app with what was kept of it (its edit).
 - **A file opened is that file**: its name is the file's, and Save writes it back where it is.
-- <a id="deleting-the-file"></a>**The file of a capture is deleted, the capture stays** (*Delete the saved file*, `capture/file/delete`): while it is saved and its file is there, the file goes to the Recycle Bin (on Windows; removed on the stand-in platforms) and the capture stays a tab, its image and what is drawn over it kept, no longer saved, remembering where its file was (`deleted`). It is not marked as holding what no file holds (a person chose to have no file of it) until it changes; Save writes the file again where it was. **To forget a capture too**, its tab is closed and not reopened: what falls off the closed tabs is removed for good. A recording is its file, of which the app keeps no copy: its file is not deleted from the app.
+- <a id="deleting-the-file"></a>**The file of a capture is deleted, the capture stays** (*Delete the saved file*, `capture/file/delete`): while it is saved and its file is there, the file goes to the Recycle Bin (on Windows; removed on the stand-in platforms) and the capture stays a tab, its image and what is drawn over it kept, no longer saved, remembering where its file was (`deleted`). Its file gone, it holds what no file holds (◆); Save writes the file again where it was. **To forget a capture too**, its tab is closed and not reopened: what falls off the closed tabs is removed for good. A recording's file is deleted the same way; the app keeps no copy of a video, so its tab then only says where the file was.
 
 ## The session
 
@@ -56,10 +58,22 @@ tabList: [id, id, id]            # the tabs, in their order
 activeId: id                     # the tab shown
 closedList:                      # the newest first
   - { id, time, index }          # when it was closed, where its tab stood
+trashList:                       # the captures released while no file held them, the newest first
+  - { id, time }                 # when it was released
 rectLast: { x, y, width, height }   # the rectangle captured last ("capture the last rectangle again")
 ```
 
-**A tab closed is not removed.** Its id moves from `tabList` to the head of `closedList`; *Reopen the closed tab* (`tab/restore`, `ctrl+shift+t` by default, any key a person binds) puts the newest back where it stood and shows it, again and again down the list; a closed tab is also reopened by name from the menu *Tab*. Only what falls off the end of the list (`tab.closedKeepCount`, 30) is removed for good, with its items. The session is kept, so the tabs, and what can be reopened, are there when the app is opened again.
+**A tab closed is not removed.** Its id moves from `tabList` to the head of `closedList`; *Reopen the closed tab* (`tab/restore`, `ctrl+shift+t` by default, any key a person binds) puts the newest back where it stood and shows it, again and again down the list; a closed tab is also reopened by name from the menu *Tab*. What falls off the end of the list (`tab.closedKeepCount`, 30) is released. The session is kept, so the tabs, what can be reopened and the trash are there when the app is opened again.
+
+<a id="release-and-the-trash"></a>**Close or release.** *Close the tab* keeps the capture among the closed tabs, to be reopened. *Release the tab* (`tab/release`, `ctrl+shift+w`; also a closed tab falling off the closed tabs) lets go of it:
+
+| the capture released | becomes |
+| --- | --- |
+| a picture saved, its file there, unchanged since | removed for good, with its items: the file holds it |
+| a picture never saved, changed since it was saved, or whose file was deleted or is gone | **into the trash** (`trashList`): kept `trash.keepDays` days (30), then removed for good |
+| a recording | removed for good: the app keeps nothing of it but its file |
+
+The trash (*Tab › Trash…*) lists what it holds with its picture, when it was released and how long it still waits; a capture is restored as a tab, deleted for good, or the trash emptied at once. What waited longer than `trash.keepDays` is removed when the app starts and whenever a capture is released.
 
 ## Where it is kept
 
@@ -106,12 +120,26 @@ The settings are **semantic config** of the app: keys declared by the app (`core
 | --- | --- |
 | save | `save.dir`, `save.nameFormat`, `save.zone`, `save.format` (png, jpg), `save.jpgQuality`, `save.isAskEachTime` |
 | capture | `capture.isPointerIncluded`, `capture.isWindowHidden`, `capture.isWindowShown`, `capture.isCopied`, `capture.isSavedAtOnce` |
-| record | `record.format` (mp4, gif), `record.fps`, `record.isPointerIncluded` |
+| record | `record.format` (mp4, gif), `record.fps`, `record.startMode` (`instant`: recorded as soon as the rectangle is chosen; `ready`: the rectangle stays to be moved and resized, recorded on *Start*), `record.keyFrameSeconds` (1: a key frame of an mp4 each second, where a lossless cut may be made), `record.isPointerIncluded` |
 | edit | `edit.mode`: `everyday` (the default: a press on a shape selects it whatever tool is in hand) or `precise` (a tool draws wherever it is pressed, Select alone selects) |
-| tab | `tab.closedKeepCount` |
+| tab | `tab.closedKeepCount`, `trash.keepDays` |
 | window | `window.isCloseToTray`, `app.language` (`auto`: the system's; `en`, `zh`, `ja`; also chosen by the language button of the menu bar) |
 
 A value typed is checked as it will be read before it is written (a format that does not parse, a zone that is none are refused, and nothing is written).
+
+<a id="the-data-folder"></a>
+
+## The data folder
+
+What the app keeps is the folder `workspace/` of its data folder; nothing else of that folder is the app's (`core/src/data_dir.rs`). The data folder is, in order:
+
+1. `SCAP_DATA_DIR` (a test instance, a second workspace): fixed, not changed from the app;
+2. where `data-location.yaml` of the default folder says (`path:`, written when a person moves the data);
+3. the default folder: delivered, `data` beside the folder of the exe; developed, `data-dev/` of the repository.
+
+**A path is kept as it was typed and read at every start**: `~` is the home folder, `%NAME%`, `$NAME` and `${NAME}` variables of the environment (`%USERPROFILE%\Screen Capture` moves with the account). A path that cannot be read (a variable not set on this machine) leaves the default folder in use, and the settings say why.
+
+**Changing it** (*Settings › General › Where the app keeps its data › Change…*, one question a step): where (typed, chosen, or the default folder; what it holds is said), what the new folder starts with (**the current data**, copied there and checked file by file; **the data already there**; **nothing**), what becomes of the data left (**kept**, or **deleted**: removed at the next start, once nothing reads it, its `workspace/` alone). Then the app starts again on the new folder (the new process waits for the old one to end, `--after`).
 
 <a id="the-settings-file"></a>
 

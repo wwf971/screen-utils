@@ -2,7 +2,7 @@
 // file of settings say it alike. An enum value that is no word for a person has its words here.
 import { LANGUAGE_LIST, t } from './i18n.js';
 
-const ENUM_WORD_LIST = [['everyday', 'Everyday'], ['precise', 'Precise']];
+const ENUM_WORD_LIST = [['everyday', 'Everyday'], ['precise', 'Precise'], ['instant', 'At once'], ['ready', 'After adjusting']];
 
 export function valueWordOf(key, value) {
   if (key === 'app.language') return t(LANGUAGE_LIST.find((language) => language.id === value)?.label ?? String(value));

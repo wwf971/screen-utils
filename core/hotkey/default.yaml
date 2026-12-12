@@ -25,6 +25,7 @@ hotkeyMap:
     - { key: mod+shift+z, api: edit/redo, when: "!textFocused" }
     - { key: delete, api: edit/delete }
     - { key: mod+w, api: tab/close }
+    - { key: mod+shift+w, api: tab/release }
     - { key: mod+shift+t, api: tab/restore }
     - { key: ctrl+tab, api: tab/next }
     - { key: ctrl+shift+tab, api: tab/previous }

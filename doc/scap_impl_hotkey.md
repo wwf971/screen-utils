@@ -52,6 +52,7 @@ The tab *Keys* lists every command with its key, a second key, and where it answ
 - What the stack says now is read command by command (`keyListByApi`: a key under the command of its topmost binding, in the order the maps say them).
 - *Save* writes the smallest map that makes the stack say what is wanted (`ownBindingList`): a default binding no longer wanted is unbound unless a wanted binding of the same key stands over it already; a wanted binding the default does not have is bound. A key kept in the window keeps the condition the default gave its command (`!textFocused`).
 - A key given to two commands marks both rows and keeps *Save* greyed out, with why.
+- **The rows are searched** above the table: by what is typed, every word in a name of the command (as shown, in English, its group, its api) or the text one of its keys however it is written (`Ctrl+Shift+T`, `ctrl shift t`, and read by the grammar: `mod+d`, `cmd+d` as this machine means it: `keyRowMatches`); or by a key pressed into the field beside it (`HotkeyField`), which keeps the commands having that key.
 - *Back to the default keys* makes the draft what the default map alone says.
 
 ## The listener

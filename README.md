@@ -1,29 +1,48 @@
 # Screen Capture
 
-Screenshots and recordings of the screen. A key of the whole system (`Alt+Q`) freezes the screens and lets a rectangle be chosen; what was chosen opens as a tab of an editor in the manner of a classic desktop program (a menu bar, a toolbar of large buttons, tabs, a status bar), where it is cut, scaled, drawn over, copied and saved. Rust, with windows of Tauri: one executable, `ScreenCapture`.
+A screenshot and screen-recording tool for Windows. A system-wide key (`Alt+Q`) freezes the screens so you can drag a rectangle; what you took opens as a tab in an editor laid out like a classic desktop program (menu bar, toolbar, tabs, status bar). There you crop, resize, annotate, copy and save it. Written in Rust with Tauri windows; the whole app is one executable, `ScreenCapture.exe`.
 
-- **Capture**: a rectangle, the screen, the window in front, the last rectangle again; a rectangle recorded as a video (mp4, gif).
-- **Every command has a key a person chooses**, in the editor or anywhere on the system; a key another program holds is said.
-- **A file name made from the time of the capture**, by a format a person writes (`YYYYmmdd_HHMMSSffZZ` gives `20261212_02252200+09.png`), in the zone they choose; png or jpg.
-- **A closed tab is reopened** (`Ctrl+Shift+T`, or any key): the tabs, and those closed, are there again when the app is opened again.
-- **What it keeps are frontend objects of a react-doc doc page**, written by react-doc's Rust core: the captures with the versions of their images, the settings as config layers, the keys as a keyboard map.
+## Why
 
-Its model: [`doc/scap_core.md`](doc/scap_core.md); its implementation: [`doc/scap_impl.md`](doc/scap_impl.md) and the documents beside it; an agent starts at [`AGENTS.md`](AGENTS.md).
+It started as a way around some pain points of FastStone Image Capture, which it otherwise resembles. The first was closing a tab: there, a closed capture is gone. Here a closed tab can be reopened (`Ctrl+Shift+T`, again and again down the list), and the tabs, open and closed, are still there after a restart. The rest follows the same idea: nothing you captured should be lost by a slip, and everything should be reachable from the keyboard.
+
+## What it does
+
+- **Captures** a rectangle, the whole screen, the window in front, or the last rectangle again; **records** a rectangle as mp4 or gif. The recorded area can be moved while recording, and can be adjusted before the recording starts.
+- **Annotates**: rectangles, ellipses, lines, arrows, pen strokes, highlighter, and text that stays readable on any background (a white outline and a shadow, or plain). An eraser cuts strokes where it passes or removes whole shapes. Shapes can be selected several at a time, and copied, cut and pasted between images.
+- **Trims recordings** on a timeline: drag the two ends of the range and the video shows that frame; a pointer plays it from the start of the range; zoom into the timeline of a long recording. By default the cut is **lossless**, as LosslessCut does it: the frames are copied, not encoded again, so it is quick and the picture stays the same, and the range snaps to the key frames, the only places such a cut can begin (the key frames are marked either way). Turned off, the cut is to the frame and encoded again. Saved over the file or as a new one.
+- **Keeps your work**: closed tabs are reopened; a capture you release without a saved file waits in a trash for 30 days (configurable); deleting a saved file keeps the capture in the app (the file goes to the Recycle Bin, and Save writes it again).
+- **Names files from the time of the capture**, by a format you write (`YYYYmmdd_HHMMSSffZZ` gives `20261212_02252200+09.png`), in the time zone you choose; png or jpg, saved to your Downloads folder unless you choose another.
+- **Lets you choose every key**, inside the editor or system-wide; a key another program already holds is reported, not silently lost.
+- **Settings travel**: export them to a file and import them on another machine or after a reinstall; files from older versions stay readable.
+- **English, 简体中文, 日本語**, switched from the menu bar. The data folder can be moved (with `~` and environment variables), its data copied there or left behind.
+
+The real screens are read on Windows. On macOS and Linux a stand-in screen is drawn, so the editor and the core can be developed there.
+
+## How it is built
 
 ```text
-core/                 the crate scap: every capability an api; the command line (src/bin/scap.rs)
-app/src-tauri/        the windows (Tauri)
-app/frontend/         the pages (React, the Material UI kit of react-comp-misc)
-react-doc-package/    the react-doc package declaring the type of what is kept
-doc/                  the model, the implementation, what is not built yet
+core/                 the crate scap: every capability as an api; a command line (src/bin/scap.rs)
+app/src-tauri/        the windows (Tauri): editor, screen overlays, recording bar, tray, system-wide keys
+app/frontend/         the pages (React, Material UI)
+react-doc-package/    the package declaring the type of what is kept
+doc/                  the model, the implementation of each layer, what is not built yet
 ```
+
+What the app keeps (captures with every version of their images, settings, keys) is stored as frontend objects of a react-doc doc page, so a react-doc page can show the same data.
+
+Building needs Rust, Node.js, and checkouts of three sibling projects: `react-comp-misc` (the UI kit), `react-doc` (the key grammar) and `react-doc-core-rust` (the storage); where they are looked for is in [`doc/scap_impl_build.md`](doc/scap_impl_build.md).
 
 ```sh
-launch-dev scap              # its windows, developed
-launch-dev scap-app          # the editor in a browser, over a stand-in screen
-launch-dev sc                # build the Windows exe here (--target mac: the mac app)
-launch-dev sc-win            # build it and send it to the test machine
-cargo test -p scap && (cd app && npm run test:frontend)
+cd app && npm install
+node script-build/run-build.js win     # build/win/ScreenCapture.exe, cross-built on macOS (cargo-xwin, LLVM)
+node script-build/run-build.js mac     # build/mac/ScreenCapture.app, with the stand-in screen
+cargo test -p scap && npm run test:frontend
 ```
 
-Needs Rust, node, and checkouts of react-comp-misc, react-doc and react-doc-core-rust ([`doc/scap_impl_build.md`](doc/scap_impl_build.md)).
+## Documents
+
+- [`doc/scap_core.md`](doc/scap_core.md): what a capture, a tab, a recording, the settings and the keys are.
+- [`doc/scap_impl.md`](doc/scap_impl.md) and the documents beside it: how each layer works.
+- [`doc/scap_impl_TODO.md`](doc/scap_impl_TODO.md): what is not built yet.
+- [`AGENTS.md`](AGENTS.md): where a coding agent starts.

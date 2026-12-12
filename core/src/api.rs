@@ -8,6 +8,7 @@
 //! config/get    config/set { key, value }           name/explain { format?, zone? }
 //! config/export/plan             config/export { path? }   (a file of the settings: settings_file.rs)
 //! config/import/read { path }    config/import { path, mode: replace | merge }
+//! data/inspect { path }          (a folder for the data: what it holds; the change itself is the window's)
 //! hotkey/get    hotkey/set { bindingList }
 //! session/get
 //! capture/take { mode: region | screen | window | repeat, rect?, screenId? }
@@ -18,9 +19,14 @@
 //! capture/state/set { id, imageVersion?, annotationList? }     (undo, redo, a shape drawn)
 //! capture/save/plan { id, format? }                 capture/save { id, path?, format? } (+ bytes)
 //! capture/name/set { id, name }                    capture/file/delete { id }   (its saved file; the capture stays)
+//! capture/forget { id }          (a picture forgets its file, the file left as it is; a recording leaves the app)
+//! capture/video/info { id }      capture/videoEdit/set { id, edit }   capture/video/apply { id, mode: replace | new, path? }
 //! tab/activate { id }   tab/move { id, index }   tab/close { id | idList }   tab/closeOthers { id }
 //! tab/closeAll          tab/restore { id? }      closed/clear
+//! tab/release { id | idList }   (closed or open; a file holds it: gone, else into the trash)
+//! trash/restore { id }   trash/delete { id | idList }   trash/clear
 //! record/start { rect, format?, fps? }   record/pause { isPaused }   record/state   record/stop
+//! record/move { x, y }           (the rectangle recorded moved while it records, kept on the desktop)
 //! ```
 //!
 //! What changes the tabs answers `{ id?, session }`: the session as it is after it. A file of the
@@ -35,12 +41,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::capture::{self, Frame, Rect, Screen};
 use crate::command::{command_list_view, command_of};
 use crate::config::{flag_of, number_of, text_of};
-use crate::error::{CODE_OK, Error, Result, conflict, external, invalid, not_found, refused};
+use crate::error::{CODE_OK, Error, Result, conflict, external, invalid, not_found};
 use crate::hotkey::{self, Binding, KeyMap};
 use crate::image_ops;
 use crate::name_format::{self, NameVars, Zone};
 use crate::record::{self, RecordFormat, RecordOption, Recorder};
-use crate::session::{Capture, Deleted, KIND_IMAGE, Saved, Session};
+use crate::session::{Capture, Deleted, KIND_IMAGE, Released, Saved, Session};
 use crate::settings_file::{self, SettingsFile};
 use crate::store::Store;
 
@@ -71,6 +77,21 @@ struct Inner {
 pub struct Api {
     inner: Mutex<Inner>,
     data_dir: PathBuf,
+    location: Mutex<Location>,
+}
+
+/// where the data folder comes from, as the one who opened the core says (the window): `app/info`,
+/// `data/inspect`
+#[derive(Debug, Clone, Default)]
+pub struct Location {
+    /// the folder the data is in when nothing else is said (beside the exe; a debug build: data-dev)
+    pub default_dir: PathBuf,
+    /// the path as a person typed it ('' : the default folder)
+    pub said: String,
+    /// named by SCAP_DATA_DIR: not changed from the app
+    pub is_fixed: bool,
+    /// what was wrong with the place said, when the default folder was taken instead
+    pub problem: String,
 }
 
 /// a file of the core, as `file_get` answers it
@@ -311,12 +332,42 @@ impl Api {
         std::fs::create_dir_all(data_dir)?;
         let store = Store::open(data_dir)?;
         let mut session = Session::read(&store);
-        let keep_count = number_of(&store.config_get()["value"], "tab.closedKeepCount") as usize;
+        let value_by_key = store.config_get()["value"].clone();
+        let keep_count = number_of(&value_by_key, "tab.closedKeepCount") as usize;
         if session.data.closed_list.len() > keep_count {
-            session.closed_trim(&store, keep_count)?;
+            let time = name_format::time_text(&Zone::parse(&text_of(&value_by_key, "save.zone")).unwrap_or(Zone::Local).at(Utc::now()));
+            session.closed_trim(&store, &time, keep_count)?;
             session.write(&store)?;
         }
-        Ok(Api { inner: Mutex::new(Inner { store, session, frozen: None, recording: None }), data_dir: data_dir.to_path_buf() })
+        // what was in the trash longer than a person wants it kept
+        session.trash_trim(&store, number_of(&value_by_key, "trash.keepDays").max(1.0), Utc::now())?;
+        Ok(Api { inner: Mutex::new(Inner { store, session, frozen: None, recording: None }), data_dir: data_dir.to_path_buf(), location: Mutex::new(Location { default_dir: data_dir.to_path_buf(), ..Location::default() }) })
+    }
+
+    /// where the data folder comes from (the window says it after opening the core)
+    pub fn location_set(&self, location: Location) {
+        *self.location.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = location;
+    }
+
+    pub fn location(&self) -> Location {
+        self.location.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// a folder a person may move the data to: what was typed read (`''`: the default folder), what it holds
+    fn data_inspect(&self, said: &str) -> Result<Value> {
+        let location = self.location();
+        let path = if said.trim().is_empty() { location.default_dir.clone() } else { crate::data_dir::path_expand(said)? };
+        let mut answer = crate::data_dir::inspect(&path);
+        answer["path"] = json!(path.to_string_lossy());
+        answer["isDefault"] = json!(path == location.default_dir);
+        answer["isCurrent"] = json!(path == self.data_dir);
+        answer["isInsideData"] = json!(path.starts_with(self.data_dir.join(crate::data_dir::WORKSPACE)));
+        answer["current"] = crate::data_dir::inspect(&self.data_dir);
+        Ok(answer)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -521,7 +572,9 @@ impl Api {
             "app/info" => Ok(json!({
                 "name": APP_NAME, "version": APP_VERSION, "isCaptureReal": capture::is_real(), "recordFormatList": record::format_list(),
                 "dataDir": self.data_dir.to_string_lossy(), "workspaceDir": self.lock().store.workspace_dir().to_string_lossy(), "platform": std::env::consts::OS,
+                "dataDirSaid": self.location().said, "defaultDataDir": self.location().default_dir.to_string_lossy(), "isDataDirFixed": self.location().is_fixed, "dataDirProblem": self.location().problem,
             })),
+            "data/inspect" => self.data_inspect(param_text(param, "path")),
             "screen/list" => Ok(json!({ "screenList": capture::screen_list()?.iter().map(Screen::view).collect::<Vec<Value>>(), "pointer": capture::pointer_position() })),
             "zone/list" => Ok(json!({ "zoneList": name_format::zone_name_list() })),
             "config/get" => Ok(self.lock().config()),
@@ -615,6 +668,41 @@ impl Api {
                 Ok(inner.answer(&capture.id))
             }
             "capture/file/delete" => self.capture_file_delete(param),
+            "capture/forget" => {
+                let mut inner = self.lock();
+                let id = param_need(param, "id")?.to_string();
+                let mut capture = inner.session.capture(&id)?.clone();
+                let inner_ref = &mut *inner;
+                if capture.kind == "record" {
+                    inner_ref.session.forget(&inner_ref.store, &id)?;
+                    let mut answer = inner.answer("");
+                    answer["isRemoved"] = json!(true);
+                    return Ok(answer);
+                }
+                let Some(saved) = capture.saved.take() else { return Err(conflict("it is bound to no file")) };
+                capture.deleted = None;
+                inner_ref.session.capture_write(&inner_ref.store, capture)?;
+                let mut answer = inner.answer(&id);
+                answer["path"] = json!(saved.path);
+                Ok(answer)
+            }
+            "capture/videoEdit/set" => {
+                let mut inner = self.lock();
+                let mut capture = inner.session.capture(param_need(param, "id")?)?.clone();
+                if capture.kind != "record" {
+                    return Err(invalid("a picture has no video to edit"));
+                }
+                capture.video_edit = param.get("edit").filter(|edit| !edit.is_null()).cloned();
+                let inner_ref = &mut *inner;
+                inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
+                Ok(inner.answer(&capture.id))
+            }
+            "capture/video/info" => {
+                let capture = self.lock().session.capture(param_need(param, "id")?)?.clone();
+                let path = capture.saved.as_ref().map(|saved| PathBuf::from(&saved.path)).filter(|path| path.is_file()).ok_or_else(|| not_found("the video's file is not there"))?;
+                record::trim::video_info(&path)
+            }
+            "capture/video/apply" => self.video_apply(param),
             "capture/name/set" => {
                 let mut inner = self.lock();
                 let mut capture = inner.session.capture(param_need(param, "id")?)?.clone();
@@ -678,10 +766,58 @@ impl Api {
             }
             "closed/clear" => {
                 let mut inner = self.lock();
+                let value_by_key = inner.value_by_key();
+                let time = name_format::time_text(&inner.zone(&value_by_key).at(Utc::now()));
                 let inner_ref = &mut *inner;
-                inner_ref.session.closed_trim(&inner_ref.store, 0)?;
+                inner_ref.session.closed_trim(&inner_ref.store, &time, 0)?;
                 inner_ref.session.write(&inner_ref.store)?;
                 Ok(inner.answer(""))
+            }
+            "tab/release" => {
+                let mut inner = self.lock();
+                let id_list: Vec<String> = match param.get("idList").and_then(Value::as_array) {
+                    Some(list) => list.iter().filter_map(|one| one.as_str().map(str::to_string)).collect(),
+                    None => vec![param_need(param, "id")?.to_string()],
+                };
+                let value_by_key = inner.value_by_key();
+                let time = name_format::time_text(&inner.zone(&value_by_key).at(Utc::now()));
+                let inner_ref = &mut *inner;
+                let mut released_list = Vec::new();
+                for id in &id_list {
+                    let name = inner_ref.session.capture(id).map(|capture| capture.name.clone()).unwrap_or_default();
+                    if let Some(released) = inner_ref.session.release(&inner_ref.store, id, &time)? {
+                        released_list.push(json!({ "id": id, "name": name, "to": if released == Released::Trash { "trash" } else { "gone" } }));
+                    }
+                }
+                inner_ref.session.trash_trim(&inner_ref.store, number_of(&value_by_key, "trash.keepDays").max(1.0), Utc::now())?;
+                inner_ref.session.write(&inner_ref.store)?;
+                let mut answer = inner.answer("");
+                answer["releasedList"] = json!(released_list);
+                answer["keepDays"] = value_by_key["trash.keepDays"].clone();
+                Ok(answer)
+            }
+            "trash/restore" => {
+                let mut inner = self.lock();
+                let id = param_need(param, "id")?.to_string();
+                let inner_ref = &mut *inner;
+                inner_ref.session.trash_restore(&inner_ref.store, &id)?;
+                Ok(inner.answer(&id))
+            }
+            "trash/delete" | "trash/clear" => {
+                let mut inner = self.lock();
+                let id_list: Option<Vec<String>> = if name == "trash/clear" {
+                    None
+                } else {
+                    Some(match param.get("idList").and_then(Value::as_array) {
+                        Some(list) => list.iter().filter_map(|one| one.as_str().map(str::to_string)).collect(),
+                        None => vec![param_need(param, "id")?.to_string()],
+                    })
+                };
+                let inner_ref = &mut *inner;
+                let count = inner_ref.session.trash_delete(&inner_ref.store, id_list.as_deref())?;
+                let mut answer = inner.answer("");
+                answer["count"] = json!(count);
+                Ok(answer)
             }
             "record/start" => self.record_start(param),
             "record/state" => Ok(self.lock().recording.as_ref().map(|recording| recording.recorder.state()).unwrap_or(Value::Null)),
@@ -691,6 +827,19 @@ impl Api {
                 let state = recording.recorder.state();
                 let is_paused = param.get("isPaused").and_then(Value::as_bool).unwrap_or(!state["isPaused"].as_bool().unwrap_or(false));
                 recording.recorder.pause_set(is_paused);
+                Ok(recording.recorder.state())
+            }
+            "record/move" => {
+                let mut inner = self.lock();
+                let Some(recording) = inner.recording.as_mut() else { return Err(conflict("nothing is being recorded")) };
+                let rect = recording.recorder.rect;
+                // kept on the desktop: the rectangle holding every screen (what lies between screens is black)
+                let desktop = capture::desktop_rect(&capture::screen_list()?);
+                let x = param.get("x").and_then(Value::as_i64).ok_or_else(|| invalid("x is not said"))? as i32;
+                let y = param.get("y").and_then(Value::as_i64).ok_or_else(|| invalid("y is not said"))? as i32;
+                let x = x.clamp(desktop.x, (desktop.right() - rect.width as i32).max(desktop.x));
+                let y = y.clamp(desktop.y, (desktop.bottom() - rect.height as i32).max(desktop.y));
+                recording.recorder.move_to(x, y);
                 Ok(recording.recorder.state())
             }
             "record/stop" => self.record_stop(),
@@ -825,15 +974,12 @@ impl Api {
     }
 
     /// The file a capture was saved to, deleted (into the Recycle Bin on Windows): the capture stays a tab,
-    /// its image kept, no longer saved, remembering where its file was; Save writes it there again. A
-    /// recording is its file, of which the app keeps no copy: refused.
+    /// no longer saved, remembering where its file was. A picture keeps its image, and Save writes it there
+    /// again; a recording is its file, of which the app keeps no copy: its tab says where the file was.
     fn capture_file_delete(&self, param: &Value) -> Result<Value> {
         let mut inner = self.lock();
         let id = param_need(param, "id")?;
         let mut capture = inner.session.capture(id)?.clone();
-        if capture.kind != "image" {
-            return Err(refused("a recording is its file, of which the app keeps no copy: delete it in its folder"));
-        }
         let saved = capture.saved.clone().ok_or_else(|| conflict(if capture.deleted.is_some() { "its file is deleted already" } else { "it is not saved" }))?;
         let path = PathBuf::from(&saved.path);
         if !path.is_file() {
@@ -848,6 +994,91 @@ impl Api {
         let mut answer = inner.answer(&capture.id);
         answer["path"] = json!(saved.path);
         answer["isRecycled"] = json!(is_recycled);
+        Ok(answer)
+    }
+
+    /// The edit of a recording applied (doc/scap_impl.md#a-video-edited): the range kept, written over its
+    /// file (`replace`: the old file into the Recycle Bin on Windows) or as a new file (`new`: `path`, else
+    /// beside it, `{name}_cut`), which the recording is bound to from then on. The cut is made with the
+    /// core free for other calls; the edit is cleared once it is applied.
+    fn video_apply(&self, param: &Value) -> Result<Value> {
+        let id = param_need(param, "id")?.to_string();
+        let is_replace = match param_text(param, "mode") {
+            "replace" => true,
+            "new" => false,
+            other => return Err(invalid(format!("an edit is saved over the file or as a new one (replace | new), not \"{other}\""))),
+        };
+        let capture = self.lock().session.capture(&id)?.clone();
+        if capture.kind != "record" {
+            return Err(invalid("a picture has no video to edit"));
+        }
+        let path = capture.saved.as_ref().map(|saved| PathBuf::from(&saved.path)).filter(|path| path.is_file()).ok_or_else(|| not_found("the video's file is not there"))?;
+        let edit = capture.video_edit.clone().unwrap_or(Value::Null);
+        let start_ms = edit["startMs"].as_u64().unwrap_or(0);
+        let end_ms = match edit["endMs"].as_u64() {
+            Some(end_ms) => end_ms,
+            None => record::trim::video_info(&path)?["durationMs"].as_u64().ok_or_else(|| invalid("the edit keeps no range"))?,
+        };
+        // without encoding again unless the edit says otherwise (doc/scap_impl.md#a-video-edited)
+        let key_frame_seconds = number_of(&self.lock().value_by_key(), "record.keyFrameSeconds");
+        let option = record::trim::CutOption { is_lossless: edit["isLossless"].as_bool().unwrap_or(true), is_sound_removed: edit["isSoundRemoved"].as_bool().unwrap_or(false), key_frame_seconds };
+        let ext = ext_of(&path.to_string_lossy());
+        let stem = path.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_else(|| capture.name.clone());
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let target = if is_replace {
+            dir.join(format!("{stem}.cutting.{ext}"))
+        } else if !param_text(param, "path").is_empty() {
+            PathBuf::from(param_text(param, "path"))
+        } else {
+            let mut target = dir.join(format!("{stem}_cut.{ext}"));
+            let mut count = 1;
+            while target.exists() {
+                count += 1;
+                target = dir.join(format!("{stem}_cut_{count}.{ext}"));
+            }
+            target
+        };
+        if target == path {
+            return Err(invalid("a new file is another file than the video's"));
+        }
+        let done = record::trim::video_trim(&path, &target, start_ms, end_ms, option)?;
+        let (final_path, is_recycled) = if is_replace {
+            let is_recycled = match crate::trash::file_trash(&path) {
+                Ok(is_recycled) => is_recycled,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&target);
+                    return Err(error);
+                }
+            };
+            std::fs::rename(&target, &path).map_err(|error| external(format!("{} could not take the place of the video: {error}", target.display())))?;
+            (path.clone(), is_recycled)
+        } else {
+            (target.clone(), false)
+        };
+        let mut inner = self.lock();
+        let mut capture = inner.session.capture(&id)?.clone();
+        let final_text = final_path.to_string_lossy().to_string();
+        if let Some(record) = capture.record.as_mut() {
+            record["path"] = json!(final_text);
+            record["timeMs"] = done["timeMs"].clone();
+            record["frameCount"] = done["frameCount"].clone();
+            record["size"] = json!(std::fs::metadata(&final_path).map(|meta| meta.len()).unwrap_or(0));
+        }
+        if let Some(saved) = capture.saved.as_mut() {
+            saved.path = final_text.clone();
+            let value_by_key = inner.value_by_key();
+            saved.time = name_format::time_text(&inner.zone(&value_by_key).at(Utc::now()));
+        }
+        if !is_replace {
+            capture.name = final_path.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or(capture.name);
+        }
+        capture.video_edit = None;
+        let inner_ref = &mut *inner;
+        inner_ref.session.capture_write(&inner_ref.store, capture)?;
+        let mut answer = inner.answer(&id);
+        answer["path"] = json!(final_text);
+        answer["isRecycled"] = json!(is_recycled);
+        answer["video"] = done;
         Ok(answer)
     }
 
@@ -876,7 +1107,8 @@ impl Api {
             path = dir.join(format!("{name}_{count}.{}", format.ext()));
         }
         let with_pointer = param.get("withPointer").and_then(Value::as_bool).unwrap_or_else(|| flag_of(&value_by_key, "record.isPointerIncluded"));
-        let recorder = Recorder::start(RecordOption { rect, fps, with_pointer, format, path, bitrate_mbps: 0.0 })?;
+        let key_frame_seconds = number_of(&value_by_key, "record.keyFrameSeconds");
+        let recorder = Recorder::start(RecordOption { rect, fps, with_pointer, format, path, bitrate_mbps: 0.0, key_frame_seconds })?;
         let state = recorder.state();
         inner.recording = Some(Recording { recorder, name, number, time });
         Ok(state)

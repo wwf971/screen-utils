@@ -16,12 +16,12 @@ import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
-import { ActionButton, DataTable, DetailDialog, ExportIcon, ImportIcon, SelectField, WhyDisabled } from '@wwf971/react-comp-misc/mui';
+import { ActionButton, DataTable, DetailDialog, ExportIcon, ImportIcon, SearchField, SelectField, WhyDisabled } from '@wwf971/react-comp-misc/mui';
 import { FolderField } from '@wwf971/react-comp-misc/mui/FormFields.jsx';
 import { HotkeyField } from '@wwf971/react-comp-misc/mui/HotkeyField.jsx';
 import { NumberField } from '@wwf971/react-comp-misc/mui/NumberField.jsx';
 import { call } from '../api.js';
-import { keyLabel, keyListByApi, keyOfEvent, ownBindingList, tableBuild } from '../hotkey.js';
+import { keyLabel, keyListByApi, keyOfEvent, keyRowMatches, ownBindingList, tableBuild } from '../hotkey.js';
 import { t } from '../i18n.js';
 import { settingsExport, settingsImportRead, settingsSave, store } from '../store.js';
 import { valueWordOf } from '../value-word.js';
@@ -117,6 +117,9 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
   const [wanted, wantedSet] = useState(() => keyListByApi(table));
   const [isKeyChanged, isKeyChangedSet] = useState(false);
   const [zoneList, zoneListSet] = useState([]);
+  // the keys searched: by what is typed (a name or a key), or by a key pressed
+  const [keySearch, keySearchSet] = useState('');
+  const [keyFind, keyFindSet] = useState('');
   useEffect(() => { call('zone/list').then((got) => zoneListSet(got.zoneList)).catch(() => {}); }, []);
 
   const declareList = store.config.declareList ?? [];
@@ -202,7 +205,14 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
     return <Row key={declare.key} label={t(declare.label)} description={declare.description ? t(declare.description) : undefined}><ValueField declare={declare} value={value} onChange={(next) => valueSet(declare.key, next)} /></Row>;
   };
 
-  const keyRowList = store.hotkey.commandList.map((command) => ({ ...command, keyList: wanted[command.api] ?? [] }));
+  const keyRowAllList = store.hotkey.commandList.map((command) => ({ ...command, keyList: wanted[command.api] ?? [] }));
+  const keyRowList = keyRowAllList.filter((row) => {
+    if (keyFind && !row.keyList.some((one) => one.key === keyFind)) return false;
+    return keyRowMatches(keySearch, {
+      nameList: [t(row.title), row.title, t(row.group), row.group, row.api],
+      keyList: row.keyList.flatMap((one) => (one.key ? [one.key, label(one.key)] : [])),
+    }, isMac);
+  });
   const keyColumnList = [
     { key: 'group', title: 'Group', render: (row) => t(row.group), widthSample: 'Capture00' },
     { key: 'title', title: 'Command', render: (row) => t(row.title) },
@@ -253,13 +263,33 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
               {' '}
               <ButtonBase disableRipple onClick={() => { isKeyChangedSet(true); wantedSet(keyListByApi(tableBuild({ ...store.hotkey, mapList: store.hotkey.mapList.slice(0, 1) }))); }} sx={{ color: 'info.main', fontSize: 'inherit', verticalAlign: 'baseline' }}>{t('Back to the default keys')}</ButtonBase>
             </Typography>
-            <DataTable tableId="settings-key" columnList={keyColumnList} rowList={keyRowList} rowKey={(row) => row.api} />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <SearchField value={keySearch} onChange={keySearchSet} placeholder={t('Search by name or key (Ctrl+D)')} fullWidth={false} sx={{ width: 300 }} />
+              <Typography variant="body2" color="text.secondary">{t('or press the key:')}</Typography>
+              <HotkeyField aria-label={t('Find a command by pressing its key')} value={keyFind} keyOfEvent={keyOfEvent} labelOf={label} width={170} onChange={keyFindSet} />
+              <Typography variant="body2" color="text.secondary" sx={{ ml: 'auto', fontVariantNumeric: 'tabular-nums' }}>{t('{count} of {total}', { count: keyRowList.length, total: keyRowAllList.length })}</Typography>
+            </Box>
+            {keyRowList.length
+              ? <DataTable tableId="settings-key" columnList={keyColumnList} rowList={keyRowList} rowKey={(row) => row.api} />
+              : <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>{keyFind ? t('No command has the key {key}.', { key: label(keyFind) }) : t('No command matches.')}</Typography>}
             <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{t('Kept in the keyboard map of the workspace: {file}', { file: store.hotkey.file })}</Typography>
           </Box>
         ) : (
           <Box>
             {declareList.filter((declare) => declare.group === tab || (tab === 'window' && (declare.group === 'tab' || declare.group === 'edit'))).map(rowOf)}
-            {tab === 'window' ? <Row label={t('Where the app keeps its data')} description={t('The captures open, the closed tabs and these settings: frontend objects of a react-doc doc page.')}><Typography variant="body2" sx={{ maxWidth: 420, overflowWrap: 'anywhere', textAlign: 'right' }}>{store.info?.workspaceDir}</Typography></Row> : null}
+            {tab === 'window' ? (
+              <Row label={t('Where the app keeps its data')} description={store.info?.dataDirProblem || t('The captures open, the closed tabs, the trash and these settings: frontend objects of a react-doc doc page.')}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                  <Box sx={{ minWidth: 0, textAlign: 'right' }}>
+                    <Typography variant="body2" sx={{ maxWidth: 360, overflowWrap: 'anywhere' }}>{store.info?.dataDir}</Typography>
+                    {store.info?.dataDirSaid && store.info.dataDirSaid !== store.info.dataDir ? <Typography variant="caption" color="text.secondary">{store.info.dataDirSaid}</Typography> : null}
+                  </Box>
+                  <ActionButton variant="outlined" disabled={Boolean(store.info?.isDataDirFixed) || isDirty}
+                    disabledWhy={store.info?.isDataDirFixed ? t('SCAP_DATA_DIR names the data folder of this copy: it is not changed here.') : t('Save or drop the changes first: a file holds what is saved.')}
+                    onClick={() => { store.dialog = { kind: 'dataDir' }; }}>{t('Change…')}</ActionButton>
+                </Box>
+              </Row>
+            ) : null}
           </Box>
         )}
       </Box>

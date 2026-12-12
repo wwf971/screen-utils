@@ -8,6 +8,7 @@ import { observable, toJS } from 'mobx';
 import { ApiError, call, callBytes, clipboardTextGet, clipboardTextSet, fileUrl, isWindow, pathReveal, savePick, filePick, windowInvoke } from './api.js';
 import { clipPlace, clipRead, clipText } from './draw/clip.js';
 import { rectNormal, shapeIdNew, shapeListSvg, shapeMove, shapeScale } from './draw/shape.js';
+import { clockText } from '@wwf971/react-comp-misc/mui/timeline-data.js';
 import { languageSet, t } from './i18n.js';
 
 export const ZOOM_LIST = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
@@ -29,6 +30,8 @@ export const store = observable({
   // the page alone
   tool: 'select',
   isDrawShown: false,
+  // the edit of a recording shown (its range kept, saved over the file or as a new one): a mode, as Draw is
+  isVideoEditShown: false,
   // eraser: the size of the eraser (its diameter), in the pixels of the image as the widths are;
   // textStyle: how a text is drawn, outline (a white edge and a shadow) | plain
   style: { color: COLOR_LIST[0], width: 3, size: 20, eraser: 20, textStyle: 'outline' },
@@ -323,11 +326,100 @@ export const saveAll = async () => {
 // and not reopened (what falls off the closed tabs is removed for good).
 export const fileDelete = (id) => run('file', async () => {
   const capture = store.session.tabList.find((tab) => tab.id === (id ?? store.session.activeId));
-  if (!capture || capture.kind !== 'image') return;
+  if (!capture) return;
   const answer = await call('capture/file/delete', { id: capture.id });
   sessionSet(answer.session);
+  // a picture is kept by the app, and written again; a recording was its file alone
   store.noticeSet('success', answer.isRecycled ? t('Moved to the Recycle Bin: {path}', { path: answer.path }) : t('Deleted: {path}', { path: answer.path }),
-    { label: t('Save it again'), act: () => { store.noticeSet(null); save(capture.id); } });
+    capture.kind === 'image' ? { label: t('Save it again'), act: () => { store.noticeSet(null); save(capture.id); } } : undefined);
+});
+
+// ---- release and the trash ---------------------------------------------------------------------
+
+// Captures let go of (closed or open): one a file holds is removed for good, one holding what no file
+// holds waits in the trash (trash.keepDays) to be restored
+export const tabRelease = (id) => run('tab', async () => {
+  const idList = Array.isArray(id) ? id : [id ?? store.session.activeId].filter(Boolean);
+  if (!idList.length) return;
+  const answer = await call('tab/release', { idList });
+  sessionSet(answer.session);
+  const releasedList = answer.releasedList ?? [];
+  const trashCount = releasedList.filter((one) => one.to === 'trash').length;
+  const days = answer.keepDays ?? 30;
+  const text = releasedList.length === 1
+    ? (trashCount ? t('Released: {name}. No file holds it: it waits in the trash {days} days.', { name: releasedList[0].name, days }) : t('Released: {name}. Its file holds it.', { name: releasedList[0].name }))
+    : t('{count} released; {trashCount} wait in the trash {days} days.', { count: releasedList.length, trashCount, days });
+  store.noticeSet('success', text, trashCount ? { label: t('Trash'), act: () => { store.noticeSet(null); store.dialog = { kind: 'trash' }; } } : undefined);
+});
+
+export const trashRestore = (id) => run('trash', async () => {
+  sessionSet((await call('trash/restore', { id })).session);
+});
+
+export const trashDelete = (id) => run('trash', async () => {
+  sessionSet((await call('trash/delete', { id })).session);
+});
+
+export const trashClear = () => run('trash', async () => {
+  const answer = await call('trash/clear');
+  sessionSet(answer.session);
+  store.noticeSet('success', t('The trash is emptied: {count} removed for good.', { count: answer.count }));
+  return true;
+});
+
+// ---- the data folder ---------------------------------------------------------------------------
+
+// a folder a person types for the data: what it is read as, what it holds
+export const dataInspect = (path) => call('data/inspect', { path });
+
+// the data moved to another folder, and the app started again on it (the window's own work)
+export const dataChange = (path, start, old) => run('dataDir', async () => {
+  await windowInvoke('data_change', { path, start, old });
+});
+
+// The app forgets the file of a capture (Forget): a picture is bound to no file from then on (the file
+// is left as it is; the picture holds what no file holds), a recording leaves the app with what was kept
+// of it (its edit), its file left as it is
+export const forget = (id) => run('file', async () => {
+  const capture = store.session.tabList.find((tab) => tab.id === (id ?? store.session.activeId));
+  if (!capture) return;
+  const answer = await call('capture/forget', { id: capture.id });
+  sessionSet(answer.session);
+  store.noticeSet('success', answer.isRemoved
+    ? t('Forgotten: {name}. Its file stays where it is.', { name: capture.name })
+    : t('Forgotten: the file {path} stays where it is; the picture is bound to no file.', { path: answer.path }));
+});
+
+// screenshots taken with the editor left in sight (debugging the app itself): the setting
+// capture.isWindowHidden turned the other way, at once
+export const editorKeptToggle = () => run('settings', async () => {
+  const isHidden = store.valueOf('capture.isWindowHidden') !== false;
+  store.config = await call('config/set', { key: 'capture.isWindowHidden', value: !isHidden });
+  store.noticeSet('info', isHidden ? t('Screenshots now keep the editor in sight.') : t('The editor is hidden while a screenshot is taken.'));
+});
+
+// ---- the edit of a recording -------------------------------------------------------------------
+
+export const videoEditToggle = () => { store.isVideoEditShown = !store.isVideoEditShown; if (store.isVideoEditShown) store.isDrawShown = false; };
+
+// what the edit keeps, kept with the recording (null: the whole video) until it is applied or the
+// recording is let go of
+export const videoEditKeep = (id, edit) => queued(async () => sessionSet((await call('capture/videoEdit/set', { id, edit })).session));
+
+// the edit applied: over the file (the old one into the Recycle Bin) or as a new file the recording is bound to
+export const videoApply = (id, mode, path) => run('video', async () => {
+  await queue;
+  const answer = await call('capture/video/apply', { id, mode, path: path ?? '' });
+  sessionSet(answer.session);
+  const cut = answer.video ?? {};
+  const values = { path: answer.path, from: clockText(cut.startMs ?? 0), to: clockText(cut.endMs ?? 0) };
+  // a gif cut at its frames is said as any cut: key frames are an mp4's
+  const said = cut.isLossless && cut.format !== 'gif'
+    ? (mode === 'replace' ? t('The video is cut at its key frames ({from} – {to}): {path}', values) : t('Saved as a new video, cut at its key frames ({from} – {to}): {path}', values))
+    : (mode === 'replace' ? t('The video is cut: {path}', values) : t('Saved as a new video: {path}', values));
+  store.noticeSet('success', said,
+    { label: t('Show in folder'), act: () => pathReveal(answer.path) });
+  return true;
 });
 
 export const reveal = (id) => run('file', async () => {

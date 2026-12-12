@@ -5,7 +5,7 @@
 import { call, isWindow, windowInvoke } from './api.js';
 import { t } from './i18n.js';
 import {
-  copy, crop, cut, deselect, fileDelete, fileOpen, paste, redo, reveal, run, save, saveAll, sessionSet, settingsExport, settingsImportRead, shapeDelete, store, tabClose, tabCloseAll, tabCloseOthers,
+  copy, crop, cut, deselect, editorKeptToggle, fileDelete, fileOpen, forget, tabRelease, videoEditToggle, paste, redo, reveal, run, save, saveAll, sessionSet, settingsExport, settingsImportRead, shapeDelete, store, tabClose, tabCloseAll, tabCloseOthers,
   tabRestore, tabStep, toolSet, undo, zoomSet, zoomStep,
 } from './store.js';
 
@@ -38,6 +38,9 @@ export function commandRun(api, params = {}) {
     case 'file/saveAll': return saveAll();
     case 'file/reveal': return reveal();
     case 'file/delete': return fileDelete();
+    case 'file/forget': return forget();
+    case 'capture/editorKept': return editorKeptToggle();
+    case 'view/videoEdit': return videoEditToggle();
     case 'edit/undo': return undo();
     case 'edit/redo': return redo();
     case 'edit/copy': return copy();
@@ -50,6 +53,8 @@ export function commandRun(api, params = {}) {
     case 'tab/close': return active ? tabClose(active.id) : undefined;
     case 'tab/closeOthers': return active ? tabCloseOthers(active.id) : undefined;
     case 'tab/closeAll': return tabCloseAll();
+    case 'tab/release': return active ? tabRelease(active.id) : undefined;
+    case 'tab/trash': store.dialog = { kind: 'trash' }; return undefined;
     case 'tab/restore': return tabRestore();
     case 'tab/next': return tabStep(1);
     case 'tab/previous': return tabStep(-1);
@@ -74,10 +79,16 @@ export function commandRun(api, params = {}) {
   }
 }
 
+// why a capture cannot be forgotten now ('' when it can): a picture bound to no file has nothing to forget
+export function forgetWhyNot(capture) {
+  if (!capture) return t('No capture is open.');
+  if (capture.kind === 'image' && !capture.saved) return t('It is bound to no file.');
+  return '';
+}
+
 // why the file of a capture cannot be deleted now ('' when it can)
 export function fileDeleteWhyNot(capture) {
   if (!capture) return t('No capture is open.');
-  if (capture.kind !== 'image') return t('A recording is its file, of which the app keeps no copy: delete it in its folder.');
   if (!capture.saved) return capture.deleted ? t('Its file is deleted already.') : t('It is not saved yet.');
   if (!capture.isFileFound) return t('Its file is no longer there.');
   return '';
@@ -92,13 +103,15 @@ export function commandWhyNot(api) {
     // a capture whose file was deleted is saved again where it was
     case 'file/save': return needImage() || (!active.isDirty && !active.deleted ? t('Nothing changed since it was saved.') : '');
     case 'file/delete': return fileDeleteWhyNot(active);
+    case 'file/forget': return forgetWhyNot(active);
+    case 'view/videoEdit': return !active ? t('No capture is open.') : active.kind !== 'record' ? t('A picture is drawn over (Draw); Edit is for a recording.') : active.isFileFound === false ? t('Its file is no longer there.') : '';
     case 'file/saveAs': case 'edit/copy': case 'edit/resize': case 'view/zoomIn': case 'view/zoomOut': case 'view/zoomActual': case 'view/zoomFit': return needImage();
     case 'file/saveAll': return store.session.tabList.some((tab) => tab.isDirty) ? '' : t('Every capture is saved.');
     case 'file/reveal': return !active ? t('No capture is open.') : !active.saved?.path ? t('It is not saved yet.') : '';
     case 'edit/crop': return needImage() || (!store.selection ? t('Drag a rectangle over the image with Select first.') : '');
     case 'edit/delete': case 'edit/cut': return needImage() || (!store.shapeIdSelectedList.length ? t('Nothing drawn is selected.') : '');
     case 'edit/deselect': return store.shapeIdSelectedList.length || store.selection ? '' : t('Nothing is selected.');
-    case 'tab/close': case 'tab/closeAll': return active ? '' : t('No capture is open.');
+    case 'tab/close': case 'tab/closeAll': case 'tab/release': return active ? '' : t('No capture is open.');
     case 'tab/closeOthers': return store.session.tabList.length > 1 ? '' : t('There is no other tab.');
     case 'tab/next': case 'tab/previous': return store.session.tabList.length > 1 ? '' : t('There is no other tab.');
     case 'tab/restore': return store.session.closedList.length ? '' : t('No closed tab is left to reopen.');

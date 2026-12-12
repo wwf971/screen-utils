@@ -41,6 +41,10 @@ frozen/take                    frozen/crop { token, screenId, rect }      frozen
 capture/crop { id, rect, annotationList? }        capture/resize { id, width, height, annotationList? }
 capture/image/set { id, annotationList? } + bytes   (what is drawn made part of the image)
 capture/state/set { id, imageVersion?, annotationList? }     (undo, redo, a shape drawn)
+capture/file/delete { id }      tab/release { id | idList }   trash/restore { id }   trash/delete { id | idList }   trash/clear
+config/export/plan   config/export { path? }   config/import/read { path }   config/import { path, mode }
+data/inspect { path }           record/move { x, y }
+capture/forget { id }           capture/video/info { id }   capture/videoEdit/set { id, edit }   capture/video/apply { id, mode, path? }
 capture/save/plan { id, format? }                 capture/save { id, path?, format? } (+ bytes)
 capture/name/set { id, name }                    capture/file/delete { id }   (its saved file; the capture stays)
 tab/activate { id }   tab/move { id, index }   tab/close { id | idList }   tab/closeOthers { id }
@@ -94,6 +98,8 @@ record/start { rect, format?, fps? }   record/pause { isPaused? }   record/state
 scap screens                                         the screens of this machine
 scap grab [--rect x,y,w,h | --screen ID | --window] [--pointer] --out FILE.png|.jpg|.bmp
 scap record --out FILE.mp4|.gif [--rect x,y,w,h] [--seconds N] [--fps N] [--pointer]
+scap video info FILE                                 a video's length, frames, key frames (borders), sound
+scap video cut FILE --out FILE --from MS --to MS [--precise] [--no-sound]   a range cut (lossless unless --precise)
 scap name [--format F] [--zone Z] [--time T]         the name a capture taken now is saved under
 scap call <api> [json] [--data DIR]                  one api called, its answer printed
 scap serve [--port N] [--data DIR]                   the apis over http, for the pages in a browser (feature dev-server)
@@ -113,3 +119,16 @@ cd app && npm run test:frontend       # the pages (doc/scap_impl_ui.md#tests)
 ```
 
 The apis are tested over a data folder of their own each, against the stand-in screen: on a machine whose real screens are read (`capture::is_real`), the tests of the apis pass without running. The real screens, the video encoder and the windows are looked at on the Windows machine ([scap_impl_build.md](scap_impl_build.md#looking-at-the-windows-build)).
+
+<a id="a-video-edited"></a>
+
+## A video edited
+
+`core/src/record/trim.rs`: what a video holds (`video_info`: its length, its frames, its *borders*, whether it has sound, whether it can be cut without encoding: `{ format, durationMs, hasSound, frameCount, fps, borderList, losslessWhyNot? }`) and a range of it written as another file (`video_trim`, `CutOption`). Two ways to cut, chosen by the edit (`isLossless`, the default):
+
+- **Lossless: nothing encoded again**, as LosslessCut cuts. A video is key frames, each a whole picture, and frames told as changes of those before them (and after them: B-frames); a cut can begin only at a key frame, so the range is widened to the key frame at or before its start and the one at or after its end (or the end of the video): those are its *borders* (`borderList`, ms from the first frame shown), and the editor snaps its handles to them. An mp4 of H.264 is read by the crate `mp4` (`Mp4Source`: the tables of its samples, never their bytes until written), the samples of the range copied with their times, the video's parameters (SPS, PPS) and its AAC sound kept (unless `isSoundRemoved`), the tracks interleaved by time; a first frame shown after the video begins (B-frames) gets an edit list (`edit_list_add`), so the cut begins at 0. Anything else (HEVC, another sound, more than one set of parameters) says why (`losslessWhyNot`) and is cut the other way. A gif is whole frames: every frame is a border, kept as it is.
+- **Precise: to the frame, encoded again.** A gif keeps the frames of the range as they are, the first and the last shortened to the range. An mp4 is read by a source reader of Media Foundation from the key frame before the range on, its frames converted to 32 bits a pixel, and those of the range handed to the encoder a recording uses (`mp4_win::mp4_trim`, Windows alone); the frames alone are written, the sound goes.
+
+**A recording has a key frame each `record.keyFrameSeconds`** (1 s by default; the encoder of Windows chooses 3 s left to itself): the encoder is given its distance (`CODECAPI_AVEncMPVGOPSize` with the input type, `MF_MT_MAX_KEYFRAME_SPACING` on the output type), so a recording can be cut losslessly to the second. The precise cut writes its key frames at the same distance. ffmpeg is not carried: the cuts need only the boxes of an mp4 and the encoder Windows has.
+
+`capture/video/apply` writes the range kept (`videoEdit`) over the file (written beside it first, the old file into the Recycle Bin, the new one put in its place) or as a new file the recording is bound to from then on; the cut runs with the core free for other calls; it answers where the cut was made (`video: { startMs, endMs, isLossless, timeMs, frameCount, size }`). Tested by `record::trim::tests` (the gif anywhere; the lossless mp4 anywhere, of `core/tests/fixture/key-frame-every-half-second.mp4`, H.264 with B-frames and sound, decoded by ffmpeg where it is; the precise mp4 on Windows, run with `SCAP_CAPTURE_STAND_IN=1`, over ssh as well) and `a_recording_is_edited_kept_cut_and_forgotten` (`core/tests/api_test.rs`). From the command line: `scap video info FILE`, `scap video cut FILE --out FILE --from MS --to MS [--precise] [--no-sound]`.

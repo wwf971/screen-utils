@@ -57,6 +57,24 @@ export function ownBindingList(defaultMap, wanted, isMac) {
   return out;
 }
 
+// A row of the table of keys found by what is typed (the settings, doc/scap_impl_hotkey.md#the-settings):
+// every word in one of its names (as shown, in English, its group, its command), or the text one of its
+// keys however it is written: "Ctrl+Shift+T", "ctrl shift t" and "ctrl+shift+t" find the same key.
+// nameList: the names of the row; keyList: its keys, each as written and as shown. isMac: the text read
+// as a key of the grammar too (cmd+d, mod+d, ctrl+d each as this machine means it), found exactly
+export function keyRowMatches(text, { nameList, keyList }, isMac = false) {
+  const wordList = String(text ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!wordList.length) return true;
+  const name = nameList.join(' ').toLowerCase();
+  if (wordList.every((word) => name.includes(word))) return true;
+  const canonical = (said) => { try { return keyCanonical(String(said).trim(), isMac); } catch { return ''; } };
+  const asKey = canonical(text);
+  if (asKey && keyList.some((key) => canonical(key) === asKey)) return true;
+  const squeeze = (said) => String(said ?? '').toLowerCase().replace(/[\s+]/g, '');
+  const said = squeeze(text);
+  return keyList.some((key) => squeeze(key) === said || (said.length > 1 && squeeze(key).startsWith(said)));
+}
+
 // the listener of the window: every key pressed is offered to the maps. commandRun(api, params) runs
 // a command; context() says what holds now ({ textFocused, dialogOpen })
 export function listenerMake({ tableGet, commandRun, context }) {

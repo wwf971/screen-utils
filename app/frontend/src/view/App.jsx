@@ -25,6 +25,8 @@ import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
 import ContentCutOutlined from '@mui/icons-material/ContentCutOutlined';
 import ContentPasteOutlined from '@mui/icons-material/ContentPasteOutlined';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
+import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined';
+import VideoSettingsOutlined from '@mui/icons-material/VideoSettingsOutlined';
 import CropFreeOutlined from '@mui/icons-material/CropFreeOutlined';
 import CropOutlined from '@mui/icons-material/CropOutlined';
 import CropSquareOutlined from '@mui/icons-material/CropSquareOutlined';
@@ -55,19 +57,60 @@ import { StatusBar } from '@wwf971/react-comp-misc/mui/StatusBar.jsx';
 import { TabStrip } from '@wwf971/react-comp-misc/mui/TabStrip.jsx';
 import { ToolRibbon } from '@wwf971/react-comp-misc/mui/ToolRibbon.jsx';
 import { call, isWindow, pathReveal, windowInvoke, windowListen, windowTitleSet } from '../api.js';
-import { commandRun, commandWhyNot, fileDeleteWhyNot } from '../command.js';
+import { commandRun, commandWhyNot, fileDeleteWhyNot, forgetWhyNot } from '../command.js';
 import { rectNormal } from '../draw/shape.js';
 import { keyLabel, labelByApi, listenerMake, tableBuild } from '../hotkey.js';
 import { language, LANGUAGE_LIST, t } from '../i18n.js';
 import {
-  COLOR_LIST, drawToggle, fileDelete, historyCan, languageChoose, sessionReload, sessionSet, start, store, tabActivate, tabClose, tabCloseAll, tabCloseOthers, tabMove, tabRestore, zoomOf, zoomSet, ZOOM_LIST,
+  COLOR_LIST, copy, drawToggle, fileDelete, forget, historyCan, videoEditToggle, paste, save, tabRelease, languageChoose, sessionReload, sessionSet, start, store, tabActivate, tabClose, tabCloseAll, tabCloseOthers, tabMove, tabRestore, zoomOf, zoomSet, ZOOM_LIST,
 } from '../store.js';
 import { EditorCanvas } from './EditorCanvas.jsx';
+import { DataDirDialog } from './DataDirDialog.jsx';
 import { EraserIcon } from './EraserIcon.jsx';
 import { ImportDialog } from './ImportDialog.jsx';
+import { TrashDialog } from './TrashDialog.jsx';
 import { RecordView } from './RecordView.jsx';
 import { ResizeDialog } from './ResizeDialog.jsx';
 import { SettingsDialog } from './SettingsDialog.jsx';
+
+// The menu of a capture, on a right click of its tab, its image or its video (place: tab | canvas |
+// record): what is done to the picture first where it was pressed, then its file, then its tab. An
+// entry is [label, act, why]: why, when it cannot be used now
+function menuEntryList(capture, place) {
+  if (!capture) {
+    return [
+      [t('Reopen the closed tab'), () => tabRestore(), store.session.closedList.length ? '' : t('No closed tab is left to reopen.')],
+      [t('Trash…'), () => { store.dialog = { kind: 'trash' }; }, ''],
+    ];
+  }
+  const isImage = capture.kind === 'image';
+  const shapeCount = store.shapeIdSelectedList.length;
+  const onPicture = place === 'canvas' ? [
+    [shapeCount ? t('Copy the shapes') : t('Copy the image'), () => copy(), ''],
+    [t('Paste'), () => paste(), ''],
+    null,
+  ] : [];
+  const fileWhy = !capture.saved?.path ? t('It is not saved yet.') : capture.isFileFound === false ? t('Its file is no longer there.') : '';
+  return [
+    ...onPicture,
+    ...(isImage ? [
+      [t('Save'), () => save(capture.id), !capture.isDirty && !capture.deleted ? t('Nothing changed since it was saved.') : ''],
+      [t('Save as…'), () => save(capture.id, { isAs: true }), ''],
+    ] : []),
+    [t('Show in folder'), () => pathReveal(capture.saved.path), fileWhy],
+    [t('Copy the path'), () => navigator.clipboard.writeText(capture.saved.path), fileWhy],
+    [t('Delete the saved file'), () => fileDelete(capture.id), fileDeleteWhyNot(capture)],
+    [t('Forget'), () => forget(capture.id), forgetWhyNot(capture)],
+    null,
+    [t('Close the tab'), () => tabClose(capture.id), ''],
+    [t('Release the tab'), () => tabRelease(capture.id), ''],
+    [t('Close the other tabs'), () => tabCloseOthers(capture.id), store.session.tabList.length < 2 ? t('There is no other tab.') : ''],
+    [t('Close all tabs'), () => tabCloseAll(), ''],
+    null,
+    [t('Reopen the closed tab'), () => tabRestore(), store.session.closedList.length ? '' : t('No closed tab is left to reopen.')],
+    [t('Trash…'), () => { store.dialog = { kind: 'trash' }; }, ''],
+  ];
+}
 
 // a time the core wrote (2026-12-12T02:25:22.004+09:00), as it is shown: 2026-12-12 02:25:22 +09
 export function timeShow(text) {
@@ -166,6 +209,14 @@ export const App = observer(function App() {
   const [tabMenu, tabMenuSet] = useState(null);
   useEffect(() => { start(); }, []);
 
+  // the menu of the browser (back, reload, save as, print) is no menu of this app: a right click opens
+  // the app's own where it has one, and nothing elsewhere; what is typed keeps its own
+  useEffect(() => {
+    const stop = (event) => { if (!event.target.closest?.('input, textarea, [contenteditable="true"]')) event.preventDefault(); };
+    window.addEventListener('contextmenu', stop);
+    return () => window.removeEventListener('contextmenu', stop);
+  }, []);
+
   const table = useMemo(() => tableBuild(store.hotkey), [store.hotkey]);
   const keyByApi = useMemo(() => labelByApi(table, store.hotkey.isMac), [table]);
   const keyOf = (api) => keyByApi.get(api) ?? '';
@@ -233,18 +284,21 @@ export const App = observer(function App() {
   const zoom = zoomOf(active);
   const isImage = active?.kind === 'image';
   const hasShapeSelected = store.shapeIdSelectedList.length > 0;
+  // screenshots taken with the editor left in sight (capture.isWindowHidden off)
+  const isEditorKept = store.valueOf('capture.isWindowHidden') === false;
 
   const menuList = [
     { id: 'file', label: t('File'), itemList: [
       entry('file/open', 'Open an image…', { Icon: FolderOpenOutlined }), line,
       entry('file/save', 'Save', { Icon: SaveOutlined }), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), entry('file/reveal', 'Show in folder'),
-      entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined }), line,
+      entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined }), entry('file/forget', 'Forget', { Icon: LinkOffOutlined }), line,
       entry('settings/open', 'Settings…', { Icon: SettingsOutlined }), entry('settings/export', 'Export the settings…', { Icon: ExportIcon }), entry('settings/import', 'Import settings…', { Icon: ImportIcon }), line,
       entry('app/quit', 'Quit'),
     ] },
     { id: 'capture', label: t('Capture'), itemList: [
       entry('capture/region', 'Capture a rectangle', { Icon: CropFreeOutlined }), entry('capture/screen', 'Capture the screen', { Icon: DesktopWindowsOutlined }),
       entry('capture/window', 'Capture the window in front', { Icon: WebAssetOutlined }), entry('capture/repeat', 'Capture the last rectangle again', { Icon: ReplayOutlined }), line,
+      entry('capture/editorKept', 'Keep the editor in sight while capturing', { isChecked: isEditorKept }), line,
       entry('record/toggle', isRecording ? 'Stop recording' : 'Record a rectangle', { Icon: isRecording ? StopCircleOutlined : VideocamOutlined }),
       entry('record/pause', store.recording?.isPaused ? 'Go on recording' : 'Pause recording'),
     ] },
@@ -260,12 +314,14 @@ export const App = observer(function App() {
     { id: 'view', label: t('View'), itemList: [
       entry('view/zoomIn', 'Zoom in', { Icon: ZoomInOutlined }), entry('view/zoomOut', 'Zoom out', { Icon: ZoomOutOutlined }), entry('view/zoomActual', 'Zoom 100%'), entry('view/zoomFit', 'Fit the window'), line,
       { id: 'draw-bar', label: t('Drawing tools'), isChecked: store.isDrawShown, act: drawToggle },
+      entry('view/videoEdit', 'Edit the video', { Icon: VideoSettingsOutlined, isChecked: store.isVideoEditShown }),
     ] },
     { id: 'tab', label: t('Tab'), itemList: [
-      entry('tab/close', 'Close the tab'), entry('tab/closeOthers', 'Close the other tabs'), entry('tab/closeAll', 'Close all tabs'), line,
+      entry('tab/close', 'Close the tab'), entry('tab/release', 'Release the tab'), entry('tab/closeOthers', 'Close the other tabs'), entry('tab/closeAll', 'Close all tabs'), line,
       entry('tab/restore', 'Reopen the closed tab'),
       { id: 'closed', label: t('Closed tabs'), isDisabled: !store.session.closedList.length, disabledWhy: t('No closed tab is left to reopen.'),
         itemList: store.session.closedList.slice(0, 20).map((closed) => ({ id: closed.id, label: closed.name, keyLabel: timeShow(closed.time).slice(5, 16), act: () => tabRestore(closed.id) })) },
+      entry('tab/trash', 'Trash…', { keyLabel: store.session.trashList?.length ? String(store.session.trashList.length) : keyOf('tab/trash') }),
       line, entry('tab/next', 'Next tab'), entry('tab/previous', 'Previous tab'),
     ] },
   ];
@@ -274,11 +330,13 @@ export const App = observer(function App() {
   const button = (api, label, Icon, color, extra = {}) => ({ id: api, label: t(label), Icon, color, title: keyOf(api) ? `${t(label)} (${keyOf(api)})` : undefined, isDisabled: Boolean(whyOf(api)), disabledWhy: whyOf(api), act: () => commandRun(api), ...extra });
   const ribbonList = [
     button('file/open', 'Open', FolderOpenOutlined, '#d8910a'),
-    button('file/save', 'Save', SaveOutlined, '#2b7fff', { menuList: [entry('file/save', 'Save'), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), line, entry('file/reveal', 'Show in folder'), entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined })] }),
+    // the button asks where (Save as): Save itself is Ctrl+S, and the first entry of its menu
+    button('file/saveAs', 'Save as', SaveOutlined, '#2b7fff', { menuList: [entry('file/save', 'Save'), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), line, entry('file/reveal', 'Show in folder'), entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined }), entry('file/forget', 'Forget', { Icon: LinkOffOutlined })] }),
     line,
     button('capture/region', 'Rectangle', CropFreeOutlined, '#171717', { menuList: [
       entry('capture/region', 'Capture a rectangle', { Icon: CropFreeOutlined }), entry('capture/screen', 'Capture the screen', { Icon: DesktopWindowsOutlined }),
-      entry('capture/window', 'Capture the window in front', { Icon: WebAssetOutlined }), entry('capture/repeat', 'Capture the last rectangle again', { Icon: ReplayOutlined }),
+      entry('capture/window', 'Capture the window in front', { Icon: WebAssetOutlined }), entry('capture/repeat', 'Capture the last rectangle again', { Icon: ReplayOutlined }), line,
+      entry('capture/editorKept', 'Keep the editor in sight while capturing', { isChecked: isEditorKept }),
     ] }),
     button('record/toggle', isRecording ? 'Stop' : 'Record', isRecording ? StopCircleOutlined : VideocamOutlined, '#e7000b', { isPressed: isRecording }),
     line,
@@ -290,6 +348,7 @@ export const App = observer(function App() {
     ] }),
     line,
     { id: 'draw', label: t('Draw'), Icon: BrushOutlined, color: '#00a63e', isPressed: store.isDrawShown, isDisabled: !isImage, disabledWhy: whyOf('edit/resize'), act: drawToggle },
+    button('view/videoEdit', 'Edit', VideoSettingsOutlined, '#00a63e', { isPressed: store.isVideoEditShown && !isImage }),
     button('edit/resize', 'Resize', PhotoSizeSelectLargeOutlined, '#7c3aed'),
     button('edit/crop', 'Crop', CropOutlined, '#7c3aed'),
     line,
@@ -306,11 +365,14 @@ export const App = observer(function App() {
     { id: 'zoom', width: 104, text: isImage ? `${t('Zoom')}: ${Math.round(zoom * 100)}%` : `${t('Zoom')}: —` },
     ...(selection ? [{ id: 'selection', width: 200, text: `${t('Selection')}: ${selection.w} x ${selection.h}`, title: `${selection.x}, ${selection.y}` }] : []),
     ...(isRecording ? [{ id: 'recording', width: 190, tone: 'error', text: `${store.recording.isPaused ? t('Recording paused') : t('Recording')} ${new Date(store.recording.timeMs ?? 0).toISOString().slice(14, 19)}` }] : []),
-    active?.saved?.path
-      ? { id: 'path', isGrow: true, text: !active.isFileFound ? `${active.saved.path} (${t('no longer there')})` : active.isDirty ? `${active.saved.path} (${t('changed since')})` : active.saved.path, title: t('Show in folder'), onClick: () => pathReveal(active.saved.path) }
-      : active?.deleted?.path
-        ? { id: 'path', isGrow: true, text: t('File deleted: {path}', { path: active.deleted.path }), title: t('Save writes it again where it was.') }
-        : { id: 'path', isGrow: true, text: active ? t('Not saved') : '' },
+    // the path the capture is saved to, marked as its tab is while it holds what no file holds
+    !active ? { id: 'path', isGrow: true, text: '' }
+      : active.saved?.path
+        ? { id: 'path', isGrow: true, isMarked: active.isDirty, text: active.isFileFound === false ? `${active.saved.path} (${t('no longer there')})` : active.isDirty ? `${active.saved.path} (${t('changed since')})` : active.saved.path,
+          title: active.isFileFound === false ? t('Save writes it again where it was.') : t('Show in folder'), onClick: active.isFileFound === false ? undefined : () => pathReveal(active.saved.path) }
+        : active.deleted?.path
+          ? { id: 'path', isGrow: true, isMarked: active.kind === 'image', text: t('File deleted: {path}', { path: active.deleted.path }), title: active.kind === 'image' ? t('Save writes it again where it was.') : undefined }
+          : { id: 'path', isGrow: true, isMarked: active.kind === 'image', text: t('Not saved') },
     ...(active ? [{ id: 'time', width: 190, text: timeShow(active.time), title: t('When it was taken') }] : []),
   ];
 
@@ -329,35 +391,28 @@ export const App = observer(function App() {
         sx={{ borderBottom: 1, borderColor: 'divider', background: (theme) => `linear-gradient(to bottom, ${(theme.vars || theme).palette.background.paper}, ${(theme.vars || theme).palette.background.default})` }} />
       {store.isDrawShown && isImage ? <DrawBar keyOf={keyOf} /> : null}
       <TabStrip label={t('Captures')} activeId={store.session.activeId} onActivate={tabActivate} onClose={tabClose} onReorder={tabMove} closeLabel={t('Close the tab')}
-        onMenu={(id, at) => tabMenuSet({ id, ...at })}
+        onMenu={(id, at) => tabMenuSet({ id, ...at, place: 'tab' })}
         tabList={store.session.tabList.map((tab) => ({ id: tab.id, label: tab.name, isMarked: tab.isDirty, Icon: tab.kind === 'record' ? VideocamOutlined : undefined,
           title: `${tab.name}\n${tab.width} x ${tab.height} · ${timeShow(tab.time)}${tab.saved?.path ? `\n${tab.saved.path}` : tab.deleted?.path ? `\n${t('File deleted: {path}', { path: tab.deleted.path })}` : ''}` }))}
         sx={{ bgcolor: 'background.default' }} />
-      {!active ? <EmptyPlace keyOf={keyOf} /> : isImage ? <EditorCanvas key={active.id} capture={active} /> : <RecordView key={active.id} capture={active} />}
+      {!active ? <EmptyPlace keyOf={keyOf} />
+        : isImage ? <EditorCanvas key={active.id} capture={active} onMenu={(at) => tabMenuSet({ id: active.id, ...at, place: 'canvas' })} />
+          : <RecordView key={active.id} capture={active} onMenu={(at) => tabMenuSet({ id: active.id, ...at, place: 'record' })} />}
       <StatusBar label={t('Status')} cellList={cellList} sx={chromeSx} />
 
       <Menu open={Boolean(tabMenu)} onClose={() => tabMenuSet(null)} anchorReference="anchorPosition" anchorPosition={tabMenu ? { top: tabMenu.y, left: tabMenu.x } : undefined} slotProps={{ list: { dense: true } }}>
-        {(tabOfMenu ? [
-          [t('Close the tab'), () => tabClose(tabOfMenu.id), false],
-          [t('Close the other tabs'), () => tabCloseOthers(tabOfMenu.id), store.session.tabList.length < 2],
-          [t('Close all tabs'), () => tabCloseAll(), false],
-          null,
-          [t('Reopen the closed tab'), () => tabRestore(), !store.session.closedList.length],
-          null,
-          [t('Show in folder'), () => pathReveal(tabOfMenu.saved.path), !tabOfMenu.saved?.path],
-          [t('Copy the path'), () => navigator.clipboard.writeText(tabOfMenu.saved.path), !tabOfMenu.saved?.path],
-          [t('Delete the saved file'), () => fileDelete(tabOfMenu.id), Boolean(fileDeleteWhyNot(tabOfMenu))],
-        ] : [
-          [t('Reopen the closed tab'), () => tabRestore(), !store.session.closedList.length],
-          [t('Close all tabs'), () => tabCloseAll(), !store.session.tabList.length],
-        ]).map((one, index) => (one
-          ? <MenuItem key={one[0]} disabled={one[2]} onClick={() => { tabMenuSet(null); one[1](); }} sx={{ fontSize: 13, minHeight: 28 }}>{one[0]}</MenuItem>
+        {menuEntryList(tabOfMenu, tabMenu?.place).map((one, index) => (one
+          // an entry that cannot be used now stays readable and says why under the pointer
+          ? <MenuItem key={one[0]} aria-disabled={Boolean(one[2]) || undefined} title={one[2] || undefined} onClick={() => { if (one[2]) return; tabMenuSet(null); one[1](); }}
+            sx={{ fontSize: 13, minHeight: 28, ...(one[2] ? { color: 'text.disabled', cursor: 'default', '&:hover': { bgcolor: 'transparent' } } : {}) }}>{one[0]}</MenuItem>
           : <Divider key={`line-${index}`} sx={{ my: '4px !important' }} />))}
       </Menu>
 
       {store.dialog?.kind === 'settings' ? <SettingsDialog tab={store.dialog.tab} onClose={() => { store.dialog = null; }} /> : null}
       {store.dialog?.kind === 'resize' && isImage ? <ResizeDialog capture={active} onClose={() => { store.dialog = null; }} /> : null}
       {store.dialog?.kind === 'import' ? <ImportDialog plan={store.dialog.plan} onClose={() => { store.dialog = null; }} /> : null}
+      {store.dialog?.kind === 'trash' ? <TrashDialog onClose={() => { store.dialog = null; }} /> : null}
+      {store.dialog?.kind === 'dataDir' ? <DataDirDialog onClose={() => { store.dialog = null; }} /> : null}
 
       <Snackbar open={Boolean(store.notice)} autoHideDuration={store.notice?.tone === 'error' ? 9000 : 4500} onClose={(event, reason) => { if (reason !== 'clickaway') store.noticeSet(null); }}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }} sx={{ mb: 3 }} key={store.notice?.at}>

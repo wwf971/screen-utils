@@ -37,7 +37,7 @@ const ShapeNode = memo(function ShapeNode({ shape, isHitShown }) {
   return <g data-shape-id={shape.id} dangerouslySetInnerHTML={{ __html: shapeBody(shape, { isHitShown }) }} />;
 });
 
-export const EditorCanvas = observer(function EditorCanvas({ capture }) {
+export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) {
   const ground = useRef(null);
   const svg = useRef(null);
   const drag = useRef(null);
@@ -315,7 +315,8 @@ export const EditorCanvas = observer(function EditorCanvas({ capture }) {
           style={{ display: 'block', width: '100%', height: '100%', imageRendering: zoom >= 2 ? 'pixelated' : 'auto', userSelect: 'none' }} />
         <svg ref={svg} data-editor-canvas="" viewBox={`0 0 ${capture.width} ${capture.height}`} preserveAspectRatio="none"
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', cursor }}
-          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onPointerLeave={() => { if (!drag.current) ringShow(null); }}>
+          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onPointerLeave={() => { if (!drag.current) ringShow(null); }}
+          onContextMenu={(event) => { event.preventDefault(); if (!drag.current) onMenu?.({ x: event.clientX, y: event.clientY }); }}>
           <g style={{ cursor: isShapePicked ? 'move' : undefined }}>
             {drawnList.map((shape) => <ShapeNode key={shape.id} shape={shape} isHitShown={isShapePicked} />)}
           </g>
