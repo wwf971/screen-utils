@@ -1,0 +1,46 @@
+//! What the app does, as a person set it (doc/scap_core.md#the-config): the keys the app declares, in the
+//! form of react-doc's package app-config (`{ key, type, default, label, description, group }`). The
+//! values are kept as config layers of a frontend object (store.rs); with nothing set, every key is
+//! its default.
+
+use serde_json::{Value, json};
+
+pub const APP: &str = "screen-capture";
+
+/// the keys of the app, in the order a page lists them
+pub fn declare_list() -> Vec<Value> {
+    vec![
+        json!({ "key": "save.dir", "type": "string", "default": "", "group": "save", "label": "Save folder", "description": "Where Save writes a capture, and where a recording is written. Empty: the Downloads folder of the account." }),
+        json!({ "key": "save.nameFormat", "type": "string", "default": crate::name_format::FORMAT_DEFAULT, "group": "save", "label": "File name format",
+                "description": "The name a capture is saved under, read at the time it was taken: YYYY mm dd HH MM SS ff (hundredths) fff ZZ (+09) ZZZZ (+0900) {n} {w} {h} {mode}; [text] as it is." }),
+        json!({ "key": "save.zone", "type": "string", "default": "local", "group": "save", "label": "Time zone of the name", "description": "local, UTC, a distance from UTC (+09:00) or the name of a zone (Asia/Tokyo)." }),
+        json!({ "key": "save.format", "type": "enum", "default": "png", "valueList": ["png", "jpg"], "group": "save", "label": "Image format" }),
+        json!({ "key": "save.jpgQuality", "type": "number", "default": 90, "min": 1, "max": 100, "group": "save", "label": "JPEG quality" }),
+        json!({ "key": "save.isAskEachTime", "type": "boolean", "default": false, "group": "save", "label": "Ask where to save each time", "description": "Off: Save writes into the save folder under the formatted name at once." }),
+        json!({ "key": "capture.isPointerIncluded", "type": "boolean", "default": false, "group": "capture", "label": "Include the pointer" }),
+        json!({ "key": "capture.isWindowHidden", "type": "boolean", "default": true, "group": "capture", "label": "Hide the editor while capturing" }),
+        json!({ "key": "capture.isWindowShown", "type": "boolean", "default": true, "group": "capture", "label": "Show the editor after a capture" }),
+        json!({ "key": "capture.isCopied", "type": "boolean", "default": false, "group": "capture", "label": "Copy a capture to the clipboard at once" }),
+        json!({ "key": "capture.isSavedAtOnce", "type": "boolean", "default": false, "group": "capture", "label": "Save a capture at once" }),
+        json!({ "key": "record.format", "type": "enum", "default": "mp4", "valueList": ["mp4", "gif"], "group": "record", "label": "Video format" }),
+        json!({ "key": "record.fps", "type": "number", "default": 15, "min": 1, "max": 60, "group": "record", "label": "Frames a second" }),
+        json!({ "key": "record.isPointerIncluded", "type": "boolean", "default": true, "group": "record", "label": "Include the pointer" }),
+        json!({ "key": "edit.mode", "type": "enum", "default": "everyday", "valueList": ["everyday", "precise"], "group": "edit", "label": "Editing mode",
+                "description": "Everyday: a press on a shape selects it whatever tool is in hand, and a drag moves it; a tool draws where nothing is drawn. Precise: a tool draws wherever it is pressed, and Select alone selects, as in a professional editor." }),
+        json!({ "key": "tab.closedKeepCount", "type": "number", "default": 30, "min": 0, "max": 500, "group": "tab", "label": "Closed tabs kept", "description": "How many closed tabs can still be reopened; older ones are removed for good." }),
+        json!({ "key": "window.isCloseToTray", "type": "boolean", "default": true, "group": "window", "label": "Closing the window keeps the app in the tray", "description": "The keys of the whole system go on answering." }),
+        json!({ "key": "app.language", "type": "enum", "default": "auto", "valueList": ["auto", "en", "ja", "zh"], "group": "window", "label": "Language" }),
+    ]
+}
+
+pub fn text_of(value_by_key: &Value, key: &str) -> String {
+    value_by_key.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+pub fn flag_of(value_by_key: &Value, key: &str) -> bool {
+    value_by_key.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub fn number_of(value_by_key: &Value, key: &str) -> f64 {
+    value_by_key.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}

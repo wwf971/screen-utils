@@ -1,0 +1,115 @@
+<!-- The implementation of Screen Capture: its layers and how they meet, the core and its apis, the screens read, images, recording, the command line, the tests. The model: scap_core.md -->
+
+# Screen Capture: the implementation
+
+```text
+the pages (app/frontend)      the editor, the frozen screen a rectangle is chosen on, the bar of a recording:
+  │                           React and the Material UI kit of react-comp-misc; plain script for the two small ones
+  │  api_call { name, param } · api_call_bytes · scap: (files)        in a browser: http to scap serve
+  ▼
+the windows (app/src-tauri)   Tauri: no logic of what a capture is. The windows themselves, the tray, the keys
+  │                           of the system, the clipboard, what follows a capture (shown, copied, saved)
+  ▼
+the core (core, crate scap)   every capability an api: { code, message, data }
+  │                           capture · image_ops · record · name_format · hotkey · session · config · api
+  ▼
+react-doc-core                the files of react-doc's asset layer: frontend objects, items, versions, config layers
+  ▼
+{data}/workspace              a react-doc doc page holding the objects of the app
+```
+
+Each layer has its document: this one for the core, [scap_impl_window.md](scap_impl_window.md) for the windows, [scap_impl_ui.md](scap_impl_ui.md) for the pages, [scap_impl_hotkey.md](scap_impl_hotkey.md) for the commands and the keys, [scap_impl_build.md](scap_impl_build.md) for building and delivering.
+
+## Answers
+
+Every api answers `{ code, message, data }` and nothing else at the top level: code 0 a success, a negative code what kind of refusal (`core/src/error.rs`): -1 the request is wrong, -2 what it names does not exist, -3 the state does not allow it now, -4 never allowed, -5 a system outside the app failed (the screen, the disk, an encoder). What react-doc-core refuses is said in these codes (`core/src/store.rs`).
+
+## The apis
+
+An api is a name and one value, some with bytes beside it (`Api::call`, `Api::call_bytes`, `core/src/api.rs`). A transport adds no logic: the window's one command, `scap call`, `scap serve`.
+
+```text
+app/info      screen/list      zone/list
+config/get    config/set { key, value }           name/explain { format?, zone? }
+config/export/plan             config/export { path? }         (a file of the settings: scap_core.md#the-settings-file)
+config/import/read { path }    config/import { path, mode: replace | merge }
+hotkey/get    hotkey/set { bindingList }
+session/get
+capture/take { mode: region | screen | window | repeat, rect?, screenId? }
+capture/open { path }          capture/add { mode } + bytes (an image pasted)
+frozen/take                    frozen/crop { token, screenId, rect }      frozen/drop { token }
+capture/crop { id, rect, annotationList? }        capture/resize { id, width, height, annotationList? }
+capture/image/set { id, annotationList? } + bytes   (what is drawn made part of the image)
+capture/state/set { id, imageVersion?, annotationList? }     (undo, redo, a shape drawn)
+capture/save/plan { id, format? }                 capture/save { id, path?, format? } (+ bytes)
+capture/name/set { id, name }                    capture/file/delete { id }   (its saved file; the capture stays)
+tab/activate { id }   tab/move { id, index }   tab/close { id | idList }   tab/closeOthers { id }
+tab/closeAll          tab/restore { id? }      closed/clear
+record/start { rect, format?, fps? }   record/pause { isPaused? }   record/state   record/stop
+```
+
+- **What changes the tabs answers `{ id?, session }`**: the session as it is after it. A page never works out the tabs itself.
+- **A file of the core is read by its place** (`Api::file_get`): `capture/{id}/{version}` (the PNG of a version, as it lies on disk), `frozen/{token}/{screenId}.bmp`, `record/{id}` (the video). The window serves them at `scap:`, the dev server at `/file/`.
+- **A picture with shapes over it is handed in by the page** (`capture/save` with bytes, `capture/image/set`): the page that shows the shapes draws them. `capture/save` without bytes writes the image as it is kept, and refuses when shapes are drawn over it.
+- **A value of the config is checked as it will be read** (`config_check`): its declared type, range and values, then what the app reads of it (a format that parses, a zone that is one, a video format this machine writes). A value typed in the settings and a value of a file of the settings go through the same check; `hotkey/set` and an import check a binding alike (`binding_check`).
+- The state held in memory is little: the frozen screens while a rectangle is chosen, the recording going. Everything else is read from the workspace, and the config through a read kept for two seconds.
+
+<a id="the-screens"></a>
+
+## The screens read
+
+`core/src/capture/`. Everything is in **physical pixels of the virtual desktop**: the screens side by side as the system arranges them, the primary one at (0, 0), whatever the scaling of each screen.
+
+- **Windows** (`win.rs`, GDI): the screens the system lists (`EnumDisplayMonitors`; their number: the primary first, then left to right, top to bottom), a rectangle copied (`BitBlt` of the screen with `CAPTUREBLT`: what is drawn over it included), the pointer drawn over the copy when asked (`GetCursorInfo`, `DrawIconEx`), the frame of the window in front as it is seen (`DWMWA_EXTENDED_FRAME_BOUNDS`: without its shadow). The process says it reads physical pixels (per-monitor DPI awareness) before anything is asked.
+- **Elsewhere** (`stand_in.rs`): one screen of 1600 x 900 drawn from its coordinates, with a mark that moves with the clock. For developing the pages and testing the core on any machine; `SCAP_CAPTURE_STAND_IN=1` asks for it on Windows too. `app/info` says which (`isCaptureReal`).
+- **Choosing a rectangle goes over frozen screens** (`frozen/take`): every screen is read at once and held in memory under a token; the windows show them, the rectangle chosen is cut from what was held (`frozen/crop`), so what was on the screen when the key was pressed is what is captured, menus and tooltips included. The time of the capture is the time of the freeze.
+- `window_plain`: a window of the app hidden and shown at once (the fading the system gives a window turned off). Without it a window hidden for a capture is caught half faded.
+
+<a id="images"></a>
+
+## Images
+
+`core/src/image_ops.rs`: PNG (what a capture is kept as: nothing lost; written fast while a person waits, small when a file is saved), JPEG (by `save.jpgQuality`), BMP (written with no work but copying: the frozen screen a rectangle is chosen on), read back, cut, scaled (Lanczos). Pixels are held as the system hands them (B, G, R, 255), which is also what the video encoder takes.
+
+<a id="recording"></a>
+
+## Recording
+
+`core/src/record/`. A thread reads the rectangle at a steady pace (`record.fps`) and hands every frame, with the time it was read at, to an encoder writing the file as it goes: nothing is kept in memory but the frame in hand.
+
+| format | written by | |
+| --- | --- | --- |
+| `mp4` | Media Foundation, the encoder Windows carries (`mp4_win.rs`): H.264, the hardware encoder of the machine when it has one | Windows alone; an even width and height (the rectangle loses a pixel when odd) |
+| `gif` | the crate's own writer (`gif.rs`) | any machine; larger files, 256 colors a frame |
+
+- **What cannot be recorded is refused at the start**: the file is opened and the first frame read before `record/start` answers.
+- **A pause stops the clock of the video with the reading**: what was not recorded takes no time in it.
+- The video is written straight into the save folder under the name of its capture (its time: the start). Stopped, it is a capture of kind `record`, a tab. No sound is recorded ([TODO](scap_impl_TODO.md)).
+
+## The command line
+
+`core/src/bin/scap.rs`: a client of the core like the window, for tests and for whoever develops the app; not delivered.
+
+```text
+scap screens                                         the screens of this machine
+scap grab [--rect x,y,w,h | --screen ID | --window] [--pointer] --out FILE.png|.jpg|.bmp
+scap record --out FILE.mp4|.gif [--rect x,y,w,h] [--seconds N] [--fps N] [--pointer]
+scap name [--format F] [--zone Z] [--time T]         the name a capture taken now is saved under
+scap call <api> [json] [--data DIR]                  one api called, its answer printed
+scap serve [--port N] [--data DIR]                   the apis over http, for the pages in a browser (feature dev-server)
+```
+
+`scap serve` (45430): `POST /api { name, param }`, `POST /api-bytes?name=&param=` (the bytes as the body), `GET /file/{place}`.
+
+## Tests
+
+```sh
+cargo test -p scap                    # what is pure (formats, keys, images), a gif recorded from the stand-in screen,
+                                      # the apis whole (core/tests/api_test.rs): tabs closed and reopened, a session read
+                                      # again, an image cut, undone and saved under its name, keys set, a recording a tab,
+                                      # the settings exported and imported back (merge, restore, a file of a later version);
+                                      # the keys held to the cases of the page (core/tests/hotkey_case_test.rs)
+cd app && npm run test:frontend       # the pages (doc/scap_impl_ui.md#tests)
+```
+
+The apis are tested over a data folder of their own each, against the stand-in screen: on a machine whose real screens are read (`capture::is_real`), the tests of the apis pass without running. The real screens, the video encoder and the windows are looked at on the Windows machine ([scap_impl_build.md](scap_impl_build.md#looking-at-the-windows-build)).

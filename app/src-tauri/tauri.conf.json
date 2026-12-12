@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ScreenCapture",
+  "mainBinaryName": "ScreenCapture",
+  "version": "0.1.0",
+  "identifier": "com.wwf971.screen-capture",
+  "build": {
+    "frontendDist": "../frontend/dist",
+    "devUrl": "http://localhost:45431",
+    "beforeBuildCommand": "npm run build:frontend",
+    "beforeDevCommand": "npm run dev:frontend"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: scap: http://scap.localhost; media-src 'self' blob: scap: http://scap.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost scap: http://scap.localhost",
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "nsis"
+    ],
+    "icon": [
+      "../icon/20261212/icon-1024.png",
+      "../icon/20261212/icon.icns",
+      "../icon/20261212/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

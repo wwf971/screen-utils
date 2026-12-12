@@ -1,0 +1,302 @@
+//! The apis run whole against the stand-in screen (doc/scap_impl.md#tests): what a person does with the
+//! app, by the apis the window calls, over a data folder of its own.
+
+use scap::api::{Api, FileGot};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+fn data_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("scap-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn ask(api: &Api, name: &str, param: Value) -> Value {
+    let answer = api.call(name, &param);
+    assert_eq!(answer["code"], json!(0), "{name}: {}", answer["message"]);
+    answer["data"].clone()
+}
+
+fn refused(api: &Api, name: &str, param: Value) -> i64 {
+    api.call(name, &param)["code"].as_i64().unwrap()
+}
+
+fn stand_in() -> bool {
+    !scap::capture::is_real()
+}
+
+#[test]
+fn captures_are_tabs_kept_closed_and_reopened() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("tabs");
+    let api = Api::open(&dir).unwrap();
+    assert_eq!(ask(&api, "session/get", json!({}))["tabList"].as_array().unwrap().len(), 0);
+    ask(&api, "config/set", json!({ "key": "save.zone", "value": "+09:00" }));
+
+    let first = ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 100, "y": 100, "width": 400, "height": 300 } }));
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let tab = &first["session"]["tabList"][0];
+    assert_eq!((tab["width"].as_u64(), tab["height"].as_u64()), (Some(400), Some(300)));
+    assert_eq!(tab["isDirty"], json!(true));
+    // the name is the time it was taken, in the zone set: 20261212_02252200+09
+    let name = tab["name"].as_str().unwrap();
+    assert!(name.len() == 20 && name.ends_with("+09") && name.as_bytes()[8] == b'_', "{name}");
+    assert!(tab["time"].as_str().unwrap().ends_with("+09:00"));
+
+    let second_id = ask(&api, "capture/take", json!({ "mode": "window" }))["id"].as_str().unwrap().to_string();
+    let third = ask(&api, "capture/take", json!({ "mode": "repeat" }));
+    let third_id = third["id"].as_str().unwrap().to_string();
+    assert_eq!(third["session"]["tabList"].as_array().unwrap().len(), 3);
+    assert_eq!(third["session"]["activeId"], json!(third_id));
+
+    // the image of a tab is read by its place
+    let version = third["session"]["tabList"][2]["imageVersion"].as_str().unwrap().to_string();
+    match api.file_get(&format!("capture/{third_id}/{version}")).unwrap() {
+        FileGot::Path(content_type, file) => {
+            assert_eq!(content_type, "image/png");
+            assert_eq!(scap::image_ops::size_of(&std::fs::read(file).unwrap()).unwrap(), (400, 300));
+        }
+        FileGot::Bytes(..) => panic!("an image is a file"),
+    }
+
+    // closed: gone from the tabs, the newest closed first, and reopened where it stood
+    ask(&api, "tab/close", json!({ "id": second_id }));
+    let closed = ask(&api, "tab/close", json!({ "id": first_id }));
+    assert_eq!(closed["session"]["tabList"].as_array().unwrap().len(), 1);
+    assert_eq!(closed["session"]["closedList"][0]["id"], json!(first_id));
+    let reopened = ask(&api, "tab/restore", json!({}));
+    assert_eq!(reopened["id"], json!(first_id));
+    assert_eq!(reopened["session"]["tabList"][0]["id"], json!(first_id));
+    assert_eq!(reopened["session"]["activeId"], json!(first_id));
+    let reopened = ask(&api, "tab/restore", json!({}));
+    assert_eq!(reopened["session"]["tabList"].as_array().unwrap().iter().map(|tab| tab["id"].as_str().unwrap()).collect::<Vec<_>>(), vec![first_id.as_str(), second_id.as_str(), third_id.as_str()]);
+    assert_eq!(refused(&api, "tab/restore", json!({})), -2);
+
+    // the session is there again when the app is opened again
+    drop(api);
+    let api = Api::open(&dir).unwrap();
+    let session = ask(&api, "session/get", json!({}));
+    assert_eq!(session["tabList"].as_array().unwrap().len(), 3);
+    assert_eq!(session["number"], json!(3));
+
+    // only what falls off the end of the closed tabs is removed for good
+    ask(&api, "config/set", json!({ "key": "tab.closedKeepCount", "value": 1 }));
+    ask(&api, "tab/closeAll", json!({}));
+    let session = ask(&api, "session/get", json!({}));
+    assert_eq!(session["closedList"].as_array().unwrap().len(), 1);
+    assert!(matches!(api.file_get(&format!("capture/{first_id}/head")), Err(_)) || matches!(api.file_get(&format!("capture/{second_id}/head")), Err(_)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_image_is_changed_undone_and_saved_under_its_name() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("image");
+    let out = dir.join("out");
+    let api = Api::open(&dir).unwrap();
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": out.to_string_lossy() }));
+    ask(&api, "config/set", json!({ "key": "save.nameFormat", "value": "[shot]_YYYYmmdd_{n:3}_{w}x{h}" }));
+    assert_eq!(refused(&api, "config/set", json!({ "key": "save.nameFormat", "value": "YYYY{bad}" })), -1);
+    assert_eq!(refused(&api, "config/set", json!({ "key": "save.zone", "value": "Mars/Base" })), -1);
+    assert_eq!(refused(&api, "config/set", json!({ "key": "save.jpgQuality", "value": 500 })), -1);
+
+    let taken = ask(&api, "capture/take", json!({ "mode": "screen" }));
+    let id = taken["id"].as_str().unwrap().to_string();
+    let before = taken["session"]["tabList"][0].clone();
+    assert!(before["name"].as_str().unwrap().starts_with("shot_2") && before["name"].as_str().unwrap().ends_with("_001_1600x900"), "{}", before["name"]);
+
+    let cropped = ask(&api, "capture/crop", json!({ "id": id, "rect": { "x": 10, "y": 20, "width": 300, "height": 200 }, "annotationList": [{ "id": "a", "kind": "rect", "x": 1, "y": 2, "w": 30, "h": 20, "color": "#e7000b", "width": 3 }] }));
+    let tab = &cropped["session"]["tabList"][0];
+    assert_eq!((tab["width"].as_u64(), tab["height"].as_u64()), (Some(300), Some(200)));
+    assert_ne!(tab["imageVersion"], before["imageVersion"]);
+    let resized = ask(&api, "capture/resize", json!({ "id": id, "width": 150, "height": 100 }));
+    assert_eq!(resized["session"]["tabList"][0]["width"], json!(150));
+
+    // what is drawn over the image is saved by the page handing the whole picture in
+    assert_eq!(refused(&api, "capture/save", json!({ "id": id })), -1);
+    // undone: the image it was, nothing drawn over it
+    let undone = ask(&api, "capture/state/set", json!({ "id": id, "imageVersion": before["imageVersion"], "annotationList": [] }));
+    let tab = &undone["session"]["tabList"][0];
+    assert_eq!((tab["width"].as_u64(), tab["height"].as_u64(), tab["imageVersion"].as_str()), (Some(1600), Some(900), before["imageVersion"].as_str()));
+
+    let saved = ask(&api, "capture/save", json!({ "id": id }));
+    let path = PathBuf::from(saved["path"].as_str().unwrap());
+    assert_eq!(path.parent().unwrap(), out);
+    assert_eq!(path.extension().unwrap(), "png");
+    assert_eq!(scap::image_ops::size_of(&std::fs::read(&path).unwrap()).unwrap(), (1600, 900));
+    assert_eq!(saved["session"]["tabList"][0]["isDirty"], json!(false));
+    // changed after: it holds something no file holds, and Save writes the same file again
+    let changed = ask(&api, "capture/crop", json!({ "id": id, "rect": { "x": 0, "y": 0, "width": 100, "height": 100 } }));
+    assert_eq!(changed["session"]["tabList"][0]["isDirty"], json!(true));
+    assert_eq!(ask(&api, "capture/save", json!({ "id": id }))["path"], saved["path"]);
+    // as a jpg: another file beside it, by the format asked
+    let jpg = ask(&api, "capture/save", json!({ "id": id, "format": "jpg" }));
+    assert!(jpg["path"].as_str().unwrap().ends_with(".jpg"));
+    assert_eq!(scap::image_ops::size_of(&std::fs::read(jpg["path"].as_str().unwrap()).unwrap()).unwrap(), (100, 100));
+
+    // an image handed in (pasted) is a tab; a file opened is that file
+    let png = std::fs::read(&path).unwrap();
+    let pasted = api.call_bytes("capture/add", &json!({ "mode": "paste" }), &png);
+    assert_eq!(pasted["code"], json!(0), "{}", pasted["message"]);
+    let opened = ask(&api, "capture/open", json!({ "path": jpg["path"] }));
+    let tab = opened["session"]["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == opened["id"]).unwrap();
+    assert_eq!((tab["isDirty"].as_bool(), tab["mode"].as_str()), (Some(false), Some("file")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_keys_are_maps_stacked_and_a_recording_is_a_tab() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("keys");
+    let api = Api::open(&dir).unwrap();
+    let hotkey = ask(&api, "hotkey/get", json!({}));
+    assert_eq!(hotkey["mapList"][0]["id"], json!("default"));
+    assert!(hotkey["mapList"][0]["problemList"].as_array().unwrap().is_empty(), "{}", hotkey["mapList"][0]["problemList"]);
+    assert_eq!(api.hotkey_global_list().iter().map(|binding| binding.key_text.as_str()).collect::<Vec<_>>(), vec!["alt+q", "shift+alt+q", "shift+alt+w", "shift+alt+r"]);
+
+    // alt+q given up for ctrl+alt+a; reopening a tab on another key
+    ask(&api, "hotkey/set", json!({ "bindingList": [
+        { "key": "alt+q", "api": null }, { "key": "ctrl+alt+a", "api": "capture/region", "when": "global" },
+        { "key": "ctrl+shift+t", "api": null }, { "key": "alt+z", "api": "tab/restore" },
+    ] }));
+    let global: Vec<String> = api.hotkey_global_list().iter().map(|binding| format!("{} {}", binding.key_text, binding.api.clone().unwrap())).collect();
+    assert!(global.contains(&"ctrl+alt+a capture/region".to_string()) && !global.iter().any(|one| one.starts_with("alt+q ")), "{global:?}");
+    // what acts on the editor is no key of the whole system; an unknown command is refused
+    assert_eq!(refused(&api, "hotkey/set", json!({ "bindingList": [{ "key": "alt+z", "api": "tab/restore", "when": "global" }] })), -1);
+    assert_eq!(refused(&api, "hotkey/set", json!({ "bindingList": [{ "key": "alt+z", "api": "nothing/here" }] })), -1);
+    assert_eq!(refused(&api, "hotkey/set", json!({ "bindingList": [{ "key": "alt+", "api": "tab/restore" }] })), -1);
+
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": dir.join("out").to_string_lossy() }));
+    ask(&api, "config/set", json!({ "key": "record.format", "value": "gif" }));
+    let started = ask(&api, "record/start", json!({ "rect": { "x": 0, "y": 760, "width": 200, "height": 100 }, "fps": 20 }));
+    assert_eq!(started["format"], json!("gif"));
+    assert_eq!(refused(&api, "record/start", json!({ "rect": { "x": 0, "y": 0, "width": 100, "height": 100 } })), -3);
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let done = ask(&api, "record/stop", json!({}));
+    let tab = &done["session"]["tabList"][0];
+    assert_eq!((tab["kind"].as_str(), tab["isDirty"].as_bool()), (Some("record"), Some(false)));
+    assert!(std::path::Path::new(tab["record"]["path"].as_str().unwrap()).is_file());
+    assert!(matches!(api.file_get(&format!("record/{}", done["id"].as_str().unwrap())).unwrap(), FileGot::Path(content_type, _) if content_type == "image/gif"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_settings_are_exported_and_imported_back() {
+    let dir = data_dir("settings");
+    let api = Api::open(&dir).unwrap();
+    // nothing set: the save folder is the Downloads folder of the account
+    let plan = ask(&api, "config/export/plan", json!({}));
+    let planned = plan["path"].as_str().unwrap();
+    assert!(planned.contains("ScreenCapture-settings_") && planned.ends_with(".yaml"), "{planned}");
+    if let Some(downloads) = dirs::download_dir() {
+        assert!(PathBuf::from(planned).starts_with(downloads), "{planned}");
+    }
+    // nothing set: a file holding nothing
+    let empty = ask(&api, "config/export", json!({}));
+    assert_eq!((empty["settingCount"].as_u64(), empty["keyCount"].as_u64()), (Some(0), Some(0)));
+
+    ask(&api, "config/set", json!({ "key": "save.format", "value": "jpg" }));
+    ask(&api, "config/set", json!({ "key": "edit.mode", "value": "precise" }));
+    let binding_list = json!([{ "key": "alt+q", "api": null }, { "key": "f9", "api": "capture/region", "when": "global" }]);
+    ask(&api, "hotkey/set", json!({ "bindingList": binding_list }));
+    let file = dir.join("out").join("settings.yaml");
+    let written = ask(&api, "config/export", json!({ "path": file.to_string_lossy() }));
+    assert_eq!((written["settingCount"].as_u64(), written["keyCount"].as_u64()), (Some(2), Some(2)));
+    let text = std::fs::read_to_string(&file).unwrap();
+    // only what was set: never a default
+    assert!(text.contains("format: screen-capture.settings") && text.contains("formatVersion: 1") && text.contains("format: jpg") && text.contains("mode: precise"), "{text}");
+    assert!(!text.contains("nameFormat"), "{text}");
+
+    // another machine: other settings, then the file read and taken whole (a restore)
+    let other = Api::open(&data_dir("settings-other")).unwrap();
+    ask(&other, "config/set", json!({ "key": "save.format", "value": "png" }));
+    ask(&other, "config/set", json!({ "key": "capture.isCopied", "value": true }));
+    let read = ask(&other, "config/import/read", json!({ "path": file.to_string_lossy() }));
+    let status_of = |key: &str| read["entryList"].as_array().unwrap().iter().find(|entry| entry["key"] == json!(key)).map(|entry| entry["status"].as_str().unwrap().to_string());
+    assert_eq!(status_of("save.format").as_deref(), Some("change"));
+    assert_eq!(status_of("edit.mode").as_deref(), Some("change"));
+    assert_eq!(status_of("capture.isCopied").as_deref(), Some("reset"));
+    assert_eq!(status_of("f9").as_deref(), Some("change"));
+    let merged = ask(&other, "config/import", json!({ "path": file.to_string_lossy(), "mode": "merge" }));
+    assert_eq!(merged["config"]["value"]["save.format"], json!("jpg"));
+    assert_eq!(merged["config"]["value"]["capture.isCopied"], json!(true), "a merge keeps what the file does not set");
+    let restored = ask(&other, "config/import", json!({ "path": file.to_string_lossy(), "mode": "replace" }));
+    assert_eq!(restored["config"]["value"]["capture.isCopied"], json!(false), "a restore puts back the default of what the file does not set");
+    assert_eq!(restored["config"]["value"]["edit.mode"], json!("precise"));
+    let own = &restored["hotkey"]["mapList"][1]["bindingList"];
+    assert_eq!(own.as_array().unwrap().len(), 2, "{own}");
+
+    // a file of an older or a later version: what is not known is left out and said, the rest taken
+    let later = dir.join("later.yaml");
+    std::fs::write(&later, "format: screen-capture.settings\nformatVersion: 3\nsetting:\n  save: { format: png, somethingNew: 1 }\n  record: { fps: 900 }\nhotkey:\n  bindingList:\n    - { key: f8, api: capture/nothing }\n    - { key: f7, api: edit/copy, when: global }\n").unwrap();
+    let read = ask(&other, "config/import/read", json!({ "path": later.to_string_lossy() }));
+    assert_eq!(read["noteList"].as_array().unwrap().len(), 1);
+    let status_list: Vec<(String, String)> = read["entryList"].as_array().unwrap().iter().filter(|entry| entry["status"] != json!("reset")).map(|entry| (entry["key"].as_str().unwrap().to_string(), entry["status"].as_str().unwrap().to_string())).collect();
+    assert_eq!(status_list, vec![
+        ("save.format".to_string(), "change".to_string()),
+        ("save.somethingNew".to_string(), "unknown".to_string()),
+        ("record.fps".to_string(), "invalid".to_string()),
+        ("f8".to_string(), "unknown".to_string()),
+        ("f7".to_string(), "invalid".to_string()),
+    ]);
+    let taken = ask(&other, "config/import", json!({ "path": later.to_string_lossy(), "mode": "merge" }));
+    assert_eq!(taken["leftCount"].as_u64(), Some(4));
+    assert_eq!(taken["config"]["value"]["save.format"], json!("png"));
+    assert_eq!(taken["config"]["value"]["record.fps"], json!(15));
+
+    // not a file of the settings: refused, nothing changed
+    let wrong = dir.join("wrong.yaml");
+    std::fs::write(&wrong, "hotkeyMap: { bindingList: [] }\n").unwrap();
+    assert_eq!(refused(&other, "config/import", json!({ "path": wrong.to_string_lossy() })), -1);
+}
+
+#[test]
+fn the_file_of_a_capture_is_deleted_and_the_capture_stays() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("delete");
+    let api = Api::open(&dir).unwrap();
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": dir.join("saved").to_string_lossy() }));
+    let id = ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 0, "y": 0, "width": 200, "height": 100 } }))["id"].as_str().unwrap().to_string();
+    // not saved yet: nothing to delete
+    assert_eq!(refused(&api, "capture/file/delete", json!({ "id": id })), -3);
+    let saved = ask(&api, "capture/save", json!({ "id": id }));
+    let path = PathBuf::from(saved["path"].as_str().unwrap());
+    let tab = &saved["session"]["tabList"][0];
+    assert!(path.is_file());
+    assert_eq!((tab["isFileFound"].clone(), tab["isDirty"].clone()), (json!(true), json!(false)));
+
+    // deleted: the file is gone (on the stand-in platforms removed; on Windows into the Recycle Bin), the
+    // capture stays a tab, no longer saved, remembering where its file was, and not marked as unsaved
+    let deleted = ask(&api, "capture/file/delete", json!({ "id": id }));
+    assert!(!path.exists());
+    assert_eq!(deleted["path"], json!(path.to_string_lossy()));
+    let tab = &deleted["session"]["tabList"][0];
+    assert_eq!(tab["id"], json!(id));
+    assert!(tab["saved"].is_null());
+    assert_eq!(tab["deleted"]["path"], json!(path.to_string_lossy()));
+    assert_eq!((tab["isFileFound"].clone(), tab["isDirty"].clone()), (json!(false), json!(false)));
+    assert_eq!(refused(&api, "capture/file/delete", json!({ "id": id })), -3);
+    // a change after it is something no file holds
+    let drawn = ask(&api, "capture/state/set", json!({ "id": id, "annotationList": [{ "id": "a", "kind": "rect", "x": 1, "y": 2, "w": 30, "h": 20, "color": "#e7000b", "width": 3 }] }));
+    assert_eq!(drawn["session"]["tabList"][0]["isDirty"], json!(true));
+    ask(&api, "capture/state/set", json!({ "id": id, "annotationList": [] }));
+
+    // Save writes it again where it was
+    assert_eq!(ask(&api, "capture/save/plan", json!({ "id": id }))["path"], json!(path.to_string_lossy()));
+    let again = ask(&api, "capture/save", json!({ "id": id }));
+    assert!(path.is_file());
+    assert!(again["session"]["tabList"][0]["deleted"].is_null());
+
+    // a file taken away outside the app: said, nothing changed
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(ask(&api, "session/get", json!({}))["tabList"][0]["isFileFound"], json!(false));
+    assert_eq!(refused(&api, "capture/file/delete", json!({ "id": id })), -2);
+}

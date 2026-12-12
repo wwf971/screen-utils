@@ -1,0 +1,11 @@
+# The config of the package "screen-capture" (react-doc main/doc_page_impl_package.md). Its name and
+# place are fixed: doc-package.yaml at the root of the package.
+#
+# The types of what Screen Capture keeps in the doc page of its workspace (doc/scap_core.md#where-it-is-kept):
+# the captures open and closed, each with its image. The app writes them itself, in the files of
+# react-doc's asset layer (react-doc-core); a doc page importing this package knows what they are.
+name: screen-capture
+description: "Screen Capture: the type of the object holding its captures (the session of its tabs, each capture and its image)"
+packageDependList:
+  # the settings of the app are config layers
+  - name: app-config

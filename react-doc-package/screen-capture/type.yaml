@@ -1,0 +1,35 @@
+# The types of the package screen-capture (react-doc: main/doc_page_impl_type.md#declaring-a-type).
+# design: doc/scap_core.md#where-it-is-kept
+typeList:
+  - id: screen-capture.session
+    label: Captures
+    description: the captures an editor of screenshots has open and those closed that can still be reopened, each with its image and the versions of it
+    icon: image
+    # what a person captures is of this machine: nothing of it is tracked by git
+    partitionList:
+      - { id: local, label: Local, description: "the captures of this machine, kept out of git", isGitIgnored: true, isDefault: true }
+    # written by the app alone: nothing comes in from a doc page
+    kindList:
+      # { number, tabList: [id], activeId, closedList: [{ id, time, index }], rectLast }; key session
+      - id: session
+        label: Session
+        content: { form: data, langList: [yaml] }
+        pathPrefix: /session
+        groupPath: session
+        isIncomingRefused: true
+      # a capture: { id, kind: image | record, name, number, time, mode, width, height, source,
+      # imageVersion, annotationList, saved: { path, time, stamp }, deleted: { path, time, stamp }, record }; key capture.{id}
+      - id: capture
+        label: Capture
+        content: { form: data, langList: [yaml] }
+        pathPrefix: /capture/
+        groupPath: capture
+        isIncomingRefused: true
+      # the image of a capture (PNG), a version per change, managed by the item of its capture;
+      # key capture.{id}.image
+      - id: capture-image
+        label: Image of a capture
+        content: { form: bytes, mediaTypeList: [image/png], extList: [png] }
+        pathPrefix: /image/
+        groupPath: image
+        isIncomingRefused: true

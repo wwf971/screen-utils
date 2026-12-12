@@ -1,0 +1,36 @@
+# The default keys of Screen Capture: the lowest map of the stack. The keys a person changes are
+# written over it, in the keyboard map of the workspace ({data}/workspace/.doc-page/hotkey/main.yaml),
+# so nothing here is edited by the app. The grammar is react-doc's keyboard maps
+# (@react-doc/main/doc_page_impl_api_hotkey.md); "when: global" is this app's: a key of the whole
+# system, answering while another program has the focus. design: doc/scap_impl_hotkey.md
+hotkeyMap:
+  id: default
+  description: the default keys of Screen Capture
+  bindingList:
+    # system-wide
+    - { key: alt+q, api: capture/region, when: global }
+    - { key: alt+shift+q, api: capture/screen, when: global }
+    - { key: alt+shift+w, api: capture/window, when: global }
+    - { key: alt+shift+r, api: record/toggle, when: global }
+    # in the window
+    - { key: mod+o, api: file/open }
+    - { key: mod+s, api: file/save }
+    - { key: mod+shift+s, api: file/saveAs }
+    - { key: mod+c, api: edit/copy, when: "!textFocused" }
+    - { key: mod+x, api: edit/cut, when: "!textFocused" }
+    - { key: mod+v, api: edit/paste, when: "!textFocused" }
+    - { key: mod+d, api: edit/deselect, when: "!textFocused" }
+    - { key: mod+z, api: edit/undo, when: "!textFocused" }
+    - { key: mod+y, api: edit/redo, when: "!textFocused" }
+    - { key: mod+shift+z, api: edit/redo, when: "!textFocused" }
+    - { key: delete, api: edit/delete }
+    - { key: mod+w, api: tab/close }
+    - { key: mod+shift+t, api: tab/restore }
+    - { key: ctrl+tab, api: tab/next }
+    - { key: ctrl+shift+tab, api: tab/previous }
+    - { key: mod+=, api: view/zoomIn }
+    - { key: mod+-, api: view/zoomOut }
+    - { key: mod+0, api: view/zoomActual }
+    - { key: mod+9, api: view/zoomFit }
+    - { key: "mod+,", api: settings/open }
+    - { key: escape, api: tool/select }

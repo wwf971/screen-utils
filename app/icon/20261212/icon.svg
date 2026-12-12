@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Screen Capture: a screen, a rectangle chosen on it (dashed, with its corner handles), and the red dot of a recording -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b8bff"/>
+      <stop offset="1" stop-color="#1c5fd6"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#ground)"/>
+  <rect x="200" y="250" width="624" height="430" rx="36" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-width="34"/>
+  <rect x="436" y="700" width="152" height="62" fill="#ffffff"/>
+  <rect x="340" y="754" width="344" height="40" rx="20" fill="#ffffff"/>
+  <rect x="300" y="340" width="330" height="240" fill="#ffffff" fill-opacity="0.92"/>
+  <rect x="300" y="340" width="330" height="240" fill="none" stroke="#0b2e6f" stroke-width="16" stroke-dasharray="46 26"/>
+  <g fill="#ffffff" stroke="#0b2e6f" stroke-width="12">
+    <circle cx="300" cy="340" r="24"/>
+    <circle cx="630" cy="340" r="24"/>
+    <circle cx="300" cy="580" r="24"/>
+    <circle cx="630" cy="580" r="24"/>
+  </g>
+  <circle cx="742" cy="330" r="46" fill="#ff3b30" stroke="#ffffff" stroke-width="14"/>
+</svg>

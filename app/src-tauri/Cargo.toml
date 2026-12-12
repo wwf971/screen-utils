@@ -1,0 +1,22 @@
+[package]
+name = "screen-capture"
+version = "0.1.0"
+description = "Screen Capture: the windows over its core (the editor, the frozen screen a rectangle is chosen on, the bar of a recording), the tray, the keys of the whole system"
+edition = "2024"
+
+[[bin]]
+name = "ScreenCapture"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+scap = { path = "../../core" }
+arboard = "3"
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
