@@ -104,9 +104,15 @@ pub fn document_read(text: &str) -> Result<SettingsFile> {
     if let Some(setting) = document.get("setting").and_then(Value::as_object) {
         leaf_list_of(setting, "", &mut setting_list);
     }
-    for (key, _) in setting_list.iter_mut() {
+    for (key, value) in setting_list.iter_mut() {
         if let Some((_, renamed)) = KEY_RENAME_LIST.iter().find(|(old, _)| old == key) {
             *key = renamed.to_string();
+        }
+        // a file name format of the first versions (bare tokens) read in the syntax of ${…}
+        if key == "save.nameFormat" {
+            if let Some(upgraded) = value.as_str().and_then(crate::name_format::format_upgrade) {
+                *value = json!(upgraded);
+            }
         }
     }
     let mut binding_list: Vec<Value> = document.get("hotkey").and_then(|hotkey| hotkey.get("bindingList")).and_then(Value::as_array).cloned().unwrap_or_default();

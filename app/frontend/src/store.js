@@ -32,6 +32,8 @@ export const store = observable({
   isDrawShown: false,
   // the edit of a recording shown (its range kept, saved over the file or as a new one): a mode, as Draw is
   isVideoEditShown: false,
+  // files dragged over the window (scap:drop): the editor marks where they will open
+  isDropOver: false,
   // eraser: the size of the eraser (its diameter), in the pixels of the image as the widths are;
   // textStyle: how a text is drawn, outline (a white edge and a shadow) | plain
   style: { color: COLOR_LIST[0], width: 3, size: 20, eraser: 20, textStyle: 'outline' },
@@ -87,8 +89,19 @@ export function historyCan(capture) {
   return { undo: kept.index > 0, redo: kept.index < kept.list.length - 1 };
 }
 
-function historyPush(capture) {
+// a change kept as a step to undo; one of a run of changes of the same kind (mergeKey: a style set on the
+// same shapes, a number dragged) less than 0.7 s after the one before takes that step's place, so undo goes back over
+// the whole run at once
+let historyMergeLast = { key: '', at: 0 };
+function historyPush(capture, mergeKey = '') {
   const kept = historyOf(capture);
+  const now = Date.now();
+  const isMerged = mergeKey && historyMergeLast.key === `${capture.id}|${mergeKey}` && now - historyMergeLast.at < 700 && kept.index === kept.list.length - 1 && kept.index > 0;
+  historyMergeLast = { key: mergeKey ? `${capture.id}|${mergeKey}` : '', at: now };
+  if (isMerged) {
+    kept.list[kept.index] = stateOf(capture);
+    return;
+  }
   kept.list.splice(kept.index + 1);
   kept.list.push(stateOf(capture));
   // what can be undone is not without end
@@ -220,10 +233,10 @@ export async function picture(capture, rect = null) {
 }
 
 // what is drawn over the image shown, changed: at once here, then kept by the core
-export function annotationSet(capture, shapeList) {
+export function annotationSet(capture, shapeList, { mergeKey = '' } = {}) {
   capture.annotationList = shapeList;
   capture.isDirty = true;
-  historyPush(capture);
+  historyPush(capture, mergeKey);
   const annotationList = toJS(shapeList);
   const { id } = capture;
   pendingById[id] = (pendingById[id] ?? 0) + 1;
@@ -291,9 +304,54 @@ export const resize = (width, height) => run('image', async () => {
 
 const IMAGE_FILTER = () => [{ name: t('Images'), extensions: ['png', 'jpg', 'jpeg', 'bmp'] }];
 
+const OPEN_EXTENSION_LIST = ['png', 'jpg', 'jpeg', 'bmp'];
+const fileNameOf = (path) => String(path).split(/[\\/]/).pop();
+
+// A file opened as a tab (File › Open, a file dropped on the window), by the core (capture/open): a
+// file a tab holds shows that tab; what is no picture the app opens, or is broken, makes no tab. Answers
+// what to say of it: [tone, text], or null
+async function fileOpenOne(path) {
+  const name = fileNameOf(path);
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  if (!OPEN_EXTENSION_LIST.includes(ext)) throw new Error(t('{name} is not a picture this app opens: PNG, JPEG or BMP.', { name }));
+  let answer;
+  try {
+    answer = await call('capture/open', { path });
+  } catch (error) {
+    throw new Error(t('{name} could not be opened: {message}', { name, message: error.message }));
+  }
+  sessionSet(answer.session);
+  store.shapeIdSelectedList = [];
+  if (answer.found === 'tab') return ['info', t('{name} is open already: its tab is shown.', { name })];
+  if (answer.found === 'closed') return ['info', t('{name} was a closed tab: it is reopened.', { name })];
+  if (answer.isEditRestored) return ['success', t('{name} keeps its drawing: its shapes can be edited again.', { name })];
+  if (answer.editWhyNot === 'changed') return ['info', t('{name} was changed by another program after its drawing was kept: it is opened as a plain picture.', { name })];
+  if (answer.editWhyNot) return ['info', t('The drawing kept in {name} could not be read: it is opened as a plain picture.', { name })];
+  return null;
+}
+
 export const fileOpen = () => run('file', async () => {
-  const path = await filePick({ title: t('Open an image'), name: t('Images'), extensionList: ['png', 'jpg', 'jpeg', 'bmp'] });
-  if (path) await tabCall('capture/open', { path });
+  const path = await filePick({ title: t('Open an image'), name: t('Images'), extensionList: OPEN_EXTENSION_LIST });
+  if (!path) return;
+  const said = await fileOpenOne(path);
+  if (said) store.noticeSet(...said);
+});
+
+// files dropped on the window, each opened as File › Open opens one; what could not be opened is said,
+// and makes no tab
+export const filesOpen = (pathList) => run('file', async () => {
+  const failList = [];
+  let said = null;
+  for (const path of pathList) {
+    try {
+      said = await fileOpenOne(path);
+    } catch (error) {
+      failList.push(error.message);
+    }
+  }
+  if (failList.length === 1) store.noticeSet('error', failList[0]);
+  else if (failList.length) store.noticeSet('error', t('{count} of {total} files could not be opened. {first}', { count: failList.length, total: pathList.length, first: failList[0] }));
+  else if (said && pathList.length === 1) store.noticeSet(...said);
 });
 
 export const save = (id, { isAs = false } = {}) => run('save', async () => {
@@ -347,9 +405,9 @@ export const tabRelease = (id) => run('tab', async () => {
   const trashCount = releasedList.filter((one) => one.to === 'trash').length;
   const days = answer.keepDays ?? 30;
   const text = releasedList.length === 1
-    ? (trashCount ? t('Released: {name}. No file holds it: it waits in the trash {days} days.', { name: releasedList[0].name, days }) : t('Released: {name}. Its file holds it.', { name: releasedList[0].name }))
-    : t('{count} released; {trashCount} wait in the trash {days} days.', { count: releasedList.length, trashCount, days });
-  store.noticeSet('success', text, trashCount ? { label: t('Trash'), act: () => { store.noticeSet(null); store.dialog = { kind: 'trash' }; } } : undefined);
+    ? (trashCount ? t('Released: {name}. No file holds it: it waits in the trashbin {days} days.', { name: releasedList[0].name, days }) : t('Released: {name}. Its file holds it.', { name: releasedList[0].name }))
+    : t('{count} released; {trashCount} wait in the trashbin {days} days.', { count: releasedList.length, trashCount, days });
+  store.noticeSet('success', text, trashCount ? { label: t('Trashbin'), act: () => { store.noticeSet(null); store.dialog = { kind: 'trash' }; } } : undefined);
 });
 
 export const trashRestore = (id) => run('trash', async () => {
@@ -363,7 +421,7 @@ export const trashDelete = (id) => run('trash', async () => {
 export const trashClear = () => run('trash', async () => {
   const answer = await call('trash/clear');
   sessionSet(answer.session);
-  store.noticeSet('success', t('The trash is emptied: {count} removed for good.', { count: answer.count }));
+  store.noticeSet('success', t('The trashbin is emptied: {count} removed for good.', { count: answer.count }));
   return true;
 });
 
@@ -396,6 +454,51 @@ export const editorKeptToggle = () => run('settings', async () => {
   const isHidden = store.valueOf('capture.isWindowHidden') !== false;
   store.config = await call('config/set', { key: 'capture.isWindowHidden', value: !isHidden });
   store.noticeSet('info', isHidden ? t('Screenshots now keep the editor in sight.') : t('The editor is hidden while a screenshot is taken.'));
+});
+
+// A style of drawing chosen (color, line width, text size, text style): what is drawn next takes it, and
+// the shapes selected take it at once, those it applies to (a text has no line width, a line no size).
+// A run of changes of one style (a number dragged) is one step to undo.
+export function styleApply(patch) {
+  Object.assign(store.style, patch);
+  const capture = store.active;
+  const idSet = new Set(store.shapeIdSelectedList);
+  if (!capture || capture.kind !== 'image' || !idSet.size) return;
+  let isChanged = false;
+  const next = toJS(capture.annotationList ?? []).map((shape) => {
+    if (!idSet.has(shape.id)) return shape;
+    const one = { ...shape };
+    if ('color' in patch) one.color = patch.color;
+    if ('width' in patch && shape.width !== undefined) one.width = patch.width;
+    if ('size' in patch && shape.kind === 'text') one.size = patch.size;
+    if ('textStyle' in patch && shape.kind === 'text') one.textStyle = patch.textStyle;
+    if (JSON.stringify(one) !== JSON.stringify(shape)) isChanged = true;
+    return one;
+  });
+  if (isChanged) annotationSet(capture, next, { mergeKey: `style:${Object.keys(patch).join(',')}:${[...idSet].join(',')}` });
+}
+
+// the style the drawing bar shows: of the first shape selected that has it, else what is drawn next
+export function styleShownOf(key) {
+  const capture = store.active;
+  if (capture?.kind === 'image' && store.shapeIdSelectedList.length) {
+    const idSet = new Set(store.shapeIdSelectedList);
+    const shape = (capture.annotationList ?? []).find((one) => idSet.has(one.id) && one[key] !== undefined && (key !== 'width' || one.kind !== 'text'));
+    if (shape) return shape[key];
+  }
+  return store.style[key];
+}
+
+// how a text follows its box resized (edit.textResize): its lines broken at the width, or its letters scaled
+export const textResizeSet = (mode) => run('settings', async () => {
+  store.config = await call('config/set', { key: 'edit.textResize', value: mode });
+});
+
+// a PNG saved keeps its drawing to be edited again when it is opened (save.isEditKept)
+export const editKeptToggle = () => run('settings', async () => {
+  const isKept = store.valueOf('save.isEditKept') === true;
+  store.config = await call('config/set', { key: 'save.isEditKept', value: !isKept });
+  store.noticeSet('info', isKept ? t('A PNG saved from now on holds the picture alone.') : t('A PNG saved from now on keeps its drawing: opened again, its shapes can be edited. What a shape covers stays in the file.'));
 });
 
 // ---- the edit of a recording -------------------------------------------------------------------

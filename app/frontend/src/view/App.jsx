@@ -39,6 +39,7 @@ import NearMeOutlined from '@mui/icons-material/NearMeOutlined';
 import PhotoSizeSelectLargeOutlined from '@mui/icons-material/PhotoSizeSelectLargeOutlined';
 import RedoOutlined from '@mui/icons-material/RedoOutlined';
 import ReplayOutlined from '@mui/icons-material/ReplayOutlined';
+import RestoreFromTrashOutlined from '@mui/icons-material/RestoreFromTrashOutlined';
 import SaveOutlined from '@mui/icons-material/SaveOutlined';
 import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
 import StopCircleOutlined from '@mui/icons-material/StopCircleOutlined';
@@ -62,7 +63,7 @@ import { rectNormal } from '../draw/shape.js';
 import { keyLabel, labelByApi, listenerMake, tableBuild } from '../hotkey.js';
 import { language, LANGUAGE_LIST, t } from '../i18n.js';
 import {
-  COLOR_LIST, copy, drawToggle, fileDelete, forget, historyCan, videoEditToggle, paste, save, tabRelease, languageChoose, sessionReload, sessionSet, start, store, tabActivate, tabClose, tabCloseAll, tabCloseOthers, tabMove, tabRestore, zoomOf, zoomSet, ZOOM_LIST,
+  COLOR_LIST, copy, drawToggle, editKeptToggle, fileDelete, filesOpen, forget, historyCan, styleApply, styleShownOf, textResizeSet, videoEditToggle, paste, save, tabRelease, languageChoose, sessionReload, sessionSet, start, store, tabActivate, tabClose, tabCloseAll, tabCloseOthers, tabMove, tabRestore, zoomOf, zoomSet, ZOOM_LIST,
 } from '../store.js';
 import { EditorCanvas } from './EditorCanvas.jsx';
 import { DataDirDialog } from './DataDirDialog.jsx';
@@ -80,7 +81,7 @@ function menuEntryList(capture, place) {
   if (!capture) {
     return [
       [t('Reopen the closed tab'), () => tabRestore(), store.session.closedList.length ? '' : t('No closed tab is left to reopen.')],
-      [t('Trash…'), () => { store.dialog = { kind: 'trash' }; }, ''],
+      [t('Trashbin…'), () => { store.dialog = { kind: 'trash' }; }, ''],
     ];
   }
   const isImage = capture.kind === 'image';
@@ -108,7 +109,7 @@ function menuEntryList(capture, place) {
     [t('Close all tabs'), () => tabCloseAll(), ''],
     null,
     [t('Reopen the closed tab'), () => tabRestore(), store.session.closedList.length ? '' : t('No closed tab is left to reopen.')],
-    [t('Trash…'), () => { store.dialog = { kind: 'trash' }; }, ''],
+    [t('Trashbin…'), () => { store.dialog = { kind: 'trash' }; }, ''],
   ];
 }
 
@@ -128,12 +129,16 @@ const TOOL_LIST = [
 const ERASE_MODE_LIST = [['part', 'Part of a line'], ['shape', 'Whole shape']];
 // how a text is drawn (store.style.textStyle): the outlined one is read over any picture
 const TEXT_STYLE_LIST = [['outline', 'Outlined'], ['plain', 'Plain']];
+// how a text follows its box resized (edit.textResize)
+const TEXT_RESIZE_LIST = [['wrap', 'Lines broken', 'Its letters keep their size; the width of its box decides where its lines break.'], ['scale', 'Letters scaled', 'Its letters grow and shrink with its box.']];
 
 // the tools of drawing, their color and their width: a thin line under the toolbar while Draw is on.
-// With the eraser in hand it holds what the eraser has instead: what it removes, and its size
+// With the eraser in hand it holds what the eraser has instead: what it removes, and its size. With
+// shapes selected it shows theirs, and what is chosen changes them (styleApply): a text written is
+// made larger or smaller here, as by the handles of its box
 const DrawBar = observer(function DrawBar({ keyOf }) {
   return (
-    <Box role="toolbar" aria-label={t('Drawing tools')} sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 'none', height: 40, px: 1, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', minWidth: 0, overflow: 'hidden' }}>
+    <Box role="toolbar" aria-label={t('Drawing tools')} sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 'none', height: 40, px: 1, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', minWidth: 0, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'thin' }}>
       <ToggleButtonGroup size="small" exclusive value={store.tool} onChange={(event, value) => { if (value) commandRun(`tool/${value}`); }} aria-label={t('Tool')}>
         {TOOL_LIST.map(([id, word, ToolIcon]) => (
           <ToggleButton key={id} value={id} aria-label={t(word)} sx={{ px: '7px !important', height: '28px !important' }} onMouseDown={(event) => event.preventDefault()}>
@@ -159,27 +164,36 @@ const DrawBar = observer(function DrawBar({ keyOf }) {
         <>
           <Box role="radiogroup" aria-label={t('Color')} sx={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 'none' }}>
             {COLOR_LIST.map((color) => (
-              <Box key={color} component="button" type="button" role="radio" aria-checked={store.style.color === color} aria-label={color} title={color}
-                onMouseDown={(event) => event.preventDefault()} onClick={() => { store.style.color = color; }}
+              <Box key={color} component="button" type="button" role="radio" aria-checked={styleShownOf('color') === color} aria-label={color} title={color}
+                onMouseDown={(event) => event.preventDefault()} onClick={() => styleApply({ color })}
                 sx={{ width: 20, height: 20, p: 0, borderRadius: '50%', bgcolor: color, cursor: 'pointer', border: '1px solid rgba(0,0,0,0.35)',
-                  outline: store.style.color === color ? '2px solid' : 'none', outlineColor: 'info.main', outlineOffset: 1 }} />
+                  outline: styleShownOf('color') === color ? '2px solid' : 'none', outlineColor: 'info.main', outlineOffset: 1 }} />
             ))}
             <Tooltip title={t('Another color')} disableInteractive>
-              <Box component="input" type="color" aria-label={t('Another color')} value={store.style.color} onChange={(event) => { store.style.color = event.target.value; }}
+              <Box component="input" type="color" aria-label={t('Another color')} value={styleShownOf('color')} onChange={(event) => styleApply({ color: event.target.value })}
                 sx={{ width: 24, height: 24, p: 0, border: 'none', bgcolor: 'transparent', cursor: 'pointer' }} />
             </Tooltip>
           </Box>
           <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 'none' }}>{t('Line width')}</Typography>
-          <NumberField ariaLabel={t('Line width')} value={store.style.width} min={1} max={40} onChange={(value) => { if (value !== '') store.style.width = value; }} sx={{ width: 96, flex: 'none' }} />
+          <NumberField ariaLabel={t('Line width')} value={styleShownOf('width')} min={1} max={40} onChange={(value) => { if (value !== '') styleApply({ width: value }); }} sx={{ width: 96, flex: 'none' }} />
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 'none' }}>{t('Text size')}</Typography>
-          <NumberField ariaLabel={t('Text size')} value={store.style.size} min={8} max={200} onChange={(value) => { if (value !== '') store.style.size = value; }} sx={{ width: 96, flex: 'none' }} />
-          <ToggleButtonGroup size="small" exclusive value={store.style.textStyle} onChange={(event, value) => { if (value) store.style.textStyle = value; }} aria-label={t('Text style')} sx={{ flex: 'none' }}>
+          <NumberField ariaLabel={t('Text size')} value={styleShownOf('size')} min={4} max={400} onChange={(value) => { if (value !== '') styleApply({ size: value }); }} sx={{ width: 96, flex: 'none' }} />
+          <ToggleButtonGroup size="small" exclusive value={styleShownOf('textStyle') ?? 'outline'} onChange={(event, value) => { if (value) styleApply({ textStyle: value }); }} aria-label={t('Text style')} sx={{ flex: 'none' }}>
             {TEXT_STYLE_LIST.map(([id, word]) => (
               <ToggleButton key={id} value={id} sx={{ px: '8px !important', height: '28px !important', whiteSpace: 'nowrap' }} onMouseDown={(event) => event.preventDefault()}>
                 <Tooltip describeChild title={id === 'outline' ? t('A white edge and a soft shadow around the letters: read over any picture.') : t('The letters alone, in their color.')} disableInteractive>
                   <Box component="span" sx={id === 'outline' ? { fontWeight: 700, color: '#e7000b', WebkitTextStroke: '3px #ffffff', paintOrder: 'stroke fill', textShadow: '0 1px 2px rgba(0,0,0,0.45)' } : undefined}>{t(word)}</Box>
                 </Tooltip>
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+          <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
+          <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 'none' }}>{t('Text box resized')}</Typography>
+          <ToggleButtonGroup size="small" exclusive value={store.valueOf('edit.textResize') === 'scale' ? 'scale' : 'wrap'} onChange={(event, value) => { if (value) textResizeSet(value); }} aria-label={t('Text box resized')} sx={{ flex: 'none' }}>
+            {TEXT_RESIZE_LIST.map(([id, word, said]) => (
+              <ToggleButton key={id} value={id} sx={{ px: '8px !important', height: '28px !important', whiteSpace: 'nowrap' }} onMouseDown={(event) => event.preventDefault()}>
+                <Tooltip describeChild title={t(said)} disableInteractive><span>{t(word)}</span></Tooltip>
               </ToggleButton>
             ))}
           </ToggleButtonGroup>
@@ -242,6 +256,11 @@ export const App = observer(function App() {
       windowListen('scap:session', (payload) => sessionSet(payload?.session)),
       windowListen('scap:command', (payload) => commandRun(payload.api, payload.params)),
       windowListen('scap:record', (payload) => { store.recording = payload ?? null; }),
+      // files dragged over the window: marked while they are over it, opened as tabs when let go
+      windowListen('scap:drop', (payload) => {
+        store.isDropOver = payload?.state === 'over';
+        if (payload?.state === 'drop' && payload.pathList?.length) filesOpen(payload.pathList);
+      }),
       windowListen('scap:notice', (payload) => store.noticeSet(payload.tone, t(payload.text, { path: payload.path }), payload.path ? { label: t('Show in folder'), act: () => pathReveal(payload.path) } : undefined)),
     ];
     // the editor back in sight: the tabs are the core's, read again (a capture may have been taken while it was away)
@@ -286,11 +305,15 @@ export const App = observer(function App() {
   const hasShapeSelected = store.shapeIdSelectedList.length > 0;
   // screenshots taken with the editor left in sight (capture.isWindowHidden off)
   const isEditorKept = store.valueOf('capture.isWindowHidden') === false;
+  // a PNG saved keeps its drawing, to be edited again when it is opened (save.isEditKept)
+  const isEditKept = store.valueOf('save.isEditKept') === true;
+  const editKeptEntry = { id: 'edit-kept', label: t('Keep the drawing editable in saved PNGs'), isChecked: isEditKept, act: editKeptToggle };
+  const trashCount = store.session.trashList?.length ?? 0;
 
   const menuList = [
     { id: 'file', label: t('File'), itemList: [
       entry('file/open', 'Open an image…', { Icon: FolderOpenOutlined }), line,
-      entry('file/save', 'Save', { Icon: SaveOutlined }), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), entry('file/reveal', 'Show in folder'),
+      entry('file/save', 'Save', { Icon: SaveOutlined }), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), editKeptEntry, entry('file/reveal', 'Show in folder'),
       entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined }), entry('file/forget', 'Forget', { Icon: LinkOffOutlined }), line,
       entry('settings/open', 'Settings…', { Icon: SettingsOutlined }), entry('settings/export', 'Export the settings…', { Icon: ExportIcon }), entry('settings/import', 'Import settings…', { Icon: ImportIcon }), line,
       entry('app/quit', 'Quit'),
@@ -321,7 +344,7 @@ export const App = observer(function App() {
       entry('tab/restore', 'Reopen the closed tab'),
       { id: 'closed', label: t('Closed tabs'), isDisabled: !store.session.closedList.length, disabledWhy: t('No closed tab is left to reopen.'),
         itemList: store.session.closedList.slice(0, 20).map((closed) => ({ id: closed.id, label: closed.name, keyLabel: timeShow(closed.time).slice(5, 16), act: () => tabRestore(closed.id) })) },
-      entry('tab/trash', 'Trash…', { keyLabel: store.session.trashList?.length ? String(store.session.trashList.length) : keyOf('tab/trash') }),
+      entry('tab/trash', 'Trashbin…', { keyLabel: store.session.trashList?.length ? String(store.session.trashList.length) : keyOf('tab/trash') }),
       line, entry('tab/next', 'Next tab'), entry('tab/previous', 'Previous tab'),
     ] },
   ];
@@ -331,7 +354,7 @@ export const App = observer(function App() {
   const ribbonList = [
     button('file/open', 'Open', FolderOpenOutlined, '#d8910a'),
     // the button asks where (Save as): Save itself is Ctrl+S, and the first entry of its menu
-    button('file/saveAs', 'Save as', SaveOutlined, '#2b7fff', { menuList: [entry('file/save', 'Save'), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), line, entry('file/reveal', 'Show in folder'), entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined }), entry('file/forget', 'Forget', { Icon: LinkOffOutlined })] }),
+    button('file/saveAs', 'Save as', SaveOutlined, '#2b7fff', { menuList: [entry('file/save', 'Save'), entry('file/saveAs', 'Save as…'), entry('file/saveAll', 'Save all'), editKeptEntry, line, entry('file/reveal', 'Show in folder'), entry('file/delete', 'Delete the saved file', { Icon: DeleteOutlined }), entry('file/forget', 'Forget', { Icon: LinkOffOutlined })] }),
     line,
     button('capture/region', 'Rectangle', CropFreeOutlined, '#171717', { menuList: [
       entry('capture/region', 'Capture a rectangle', { Icon: CropFreeOutlined }), entry('capture/screen', 'Capture the screen', { Icon: DesktopWindowsOutlined }),
@@ -355,6 +378,9 @@ export const App = observer(function App() {
     button('edit/copy', 'Copy', ContentCopyOutlined, '#555f6d', hasShapeSelected ? { title: `${t('Copy the shapes')}${keyOf('edit/copy') ? ` (${keyOf('edit/copy')})` : ''}` } : {}),
     button('edit/paste', 'Paste', ContentPasteOutlined, '#555f6d'),
     line,
+    // the captures released while no file held them, waiting to be restored (and how many)
+    button('tab/trash', 'Trashbin', RestoreFromTrashOutlined, '#e17100', { badge: trashCount,
+      title: `${t('Trashbin')}: ${t('{count} waiting to be restored', { count: trashCount })}${keyOf('tab/trash') ? ` (${keyOf('tab/trash')})` : ''}` }),
     button('settings/open', 'Settings', SettingsOutlined, '#555f6d'),
   ];
 
@@ -395,9 +421,17 @@ export const App = observer(function App() {
         tabList={store.session.tabList.map((tab) => ({ id: tab.id, label: tab.name, isMarked: tab.isDirty, Icon: tab.kind === 'record' ? VideocamOutlined : undefined,
           title: `${tab.name}\n${tab.width} x ${tab.height} · ${timeShow(tab.time)}${tab.saved?.path ? `\n${tab.saved.path}` : tab.deleted?.path ? `\n${t('File deleted: {path}', { path: tab.deleted.path })}` : ''}` }))}
         sx={{ bgcolor: 'background.default' }} />
-      {!active ? <EmptyPlace keyOf={keyOf} />
-        : isImage ? <EditorCanvas key={active.id} capture={active} onMenu={(at) => tabMenuSet({ id: active.id, ...at, place: 'canvas' })} />
-          : <RecordView key={active.id} capture={active} onMenu={(at) => tabMenuSet({ id: active.id, ...at, place: 'record' })} />}
+      <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        {!active ? <EmptyPlace keyOf={keyOf} />
+          : isImage ? <EditorCanvas key={active.id} capture={active} onMenu={(at) => tabMenuSet({ id: active.id, ...at, place: 'canvas' })} />
+            : <RecordView key={active.id} capture={active} onMenu={(at) => tabMenuSet({ id: active.id, ...at, place: 'record' })} />}
+        {store.isDropOver ? (
+          // files held over the window: where they will open
+          <Box aria-live="polite" sx={{ position: 'absolute', inset: 8, zIndex: 5, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px dashed', borderColor: 'info.main', borderRadius: 2, bgcolor: 'rgba(43,127,255,0.10)' }}>
+            <Typography sx={{ px: 2, py: 1, borderRadius: 1, bgcolor: 'background.paper', boxShadow: 2, fontSize: 15 }}>{t('Let go to open as tabs (PNG, JPEG, BMP)')}</Typography>
+          </Box>
+        ) : null}
+      </Box>
       <StatusBar label={t('Status')} cellList={cellList} sx={chromeSx} />
 
       <Menu open={Boolean(tabMenu)} onClose={() => tabMenuSet(null)} anchorReference="anchorPosition" anchorPosition={tabMenu ? { top: tabMenu.y, left: tabMenu.x } : undefined} slotProps={{ list: { dense: true } }}>

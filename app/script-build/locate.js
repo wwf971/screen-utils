@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const APP_DIR = path.join(__dirname, '..');
-// screen-capture/main/app -> the folder holding the repositories of the apps -> the year -> the workspace
+// screen-utils/main/app -> the folder of the app -> rust-apps -> the year -> the workspace
 const WORKSPACE_DIR = path.join(APP_DIR, '..', '..', '..', '..', '..');
 
 function locate(what, why, envName, candidateList, markFile) {

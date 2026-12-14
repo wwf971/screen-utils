@@ -53,7 +53,13 @@ export async function windowInvoke(command, param = {}) {
 
 // what the window tells the page (scap:session, scap:command, scap:record, scap:notice); answers what stops the listening
 export async function windowListen(name, tell) {
-  if (!tauri) return () => {};
+  // in a browser no window tells the page anything: the same events come as events of the page
+  // (window.dispatchEvent(new CustomEvent('scap:drop', { detail }))), for a stand-in and the tests
+  if (!tauri) {
+    const listener = (event) => tell(event.detail);
+    window.addEventListener(name, listener);
+    return () => window.removeEventListener(name, listener);
+  }
   const { listen } = await import('@tauri-apps/api/event');
   return listen(name, (event) => tell(event.payload));
 }

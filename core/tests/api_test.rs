@@ -101,8 +101,8 @@ fn an_image_is_changed_undone_and_saved_under_its_name() {
     let out = dir.join("out");
     let api = Api::open(&dir).unwrap();
     ask(&api, "config/set", json!({ "key": "save.dir", "value": out.to_string_lossy() }));
-    ask(&api, "config/set", json!({ "key": "save.nameFormat", "value": "[shot]_YYYYmmdd_{n:3}_{w}x{h}" }));
-    assert_eq!(refused(&api, "config/set", json!({ "key": "save.nameFormat", "value": "YYYY{bad}" })), -1);
+    ask(&api, "config/set", json!({ "key": "save.nameFormat", "value": "shot_${date:YYYYMMDD}_${n:3}_${width}x${height}" }));
+    assert_eq!(refused(&api, "config/set", json!({ "key": "save.nameFormat", "value": "${date}${bad}" })), -1);
     assert_eq!(refused(&api, "config/set", json!({ "key": "save.zone", "value": "Mars/Base" })), -1);
     assert_eq!(refused(&api, "config/set", json!({ "key": "save.jpgQuality", "value": 500 })), -1);
 
@@ -144,7 +144,12 @@ fn an_image_is_changed_undone_and_saved_under_its_name() {
     let png = std::fs::read(&path).unwrap();
     let pasted = api.call_bytes("capture/add", &json!({ "mode": "paste" }), &png);
     assert_eq!(pasted["code"], json!(0), "{}", pasted["message"]);
-    let opened = ask(&api, "capture/open", json!({ "path": jpg["path"] }));
+    // the file a tab is saved to: that tab
+    let shown = ask(&api, "capture/open", json!({ "path": jpg["path"] }));
+    assert_eq!((shown["found"].as_str(), shown["id"].as_str()), (Some("tab"), Some(id.as_str())));
+    let copy = out.join("copy.jpg");
+    std::fs::copy(jpg["path"].as_str().unwrap(), &copy).unwrap();
+    let opened = ask(&api, "capture/open", json!({ "path": copy.to_string_lossy() }));
     let tab = opened["session"]["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == opened["id"]).unwrap();
     assert_eq!((tab["isDirty"].as_bool(), tab["mode"].as_str()), (Some(false), Some("file")));
     let _ = std::fs::remove_dir_all(&dir);
@@ -414,5 +419,98 @@ fn a_recording_is_edited_kept_cut_and_forgotten() {
     assert_eq!(forgotten["isRemoved"], json!(true));
     assert!(!forgotten["session"]["tabList"].as_array().unwrap().iter().any(|tab| tab["id"] == json!(id)));
     assert!(new.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_dropped_or_opened_shows_its_tab_and_a_broken_one_makes_none() {
+    let dir = data_dir("open");
+    std::fs::create_dir_all(&dir).unwrap();
+    let api = Api::open(&dir).unwrap();
+    let frame = scap::capture::Frame::from_rgba(6, 4, [90, 90, 90, 255].repeat(6 * 4));
+    let file = dir.join("picture.png");
+    std::fs::write(&file, scap::image_ops::png_encode(&frame, false).unwrap()).unwrap();
+    let path = file.to_string_lossy().to_string();
+    let opened = ask(&api, "capture/open", json!({ "path": path }));
+    let id = opened["id"].as_str().unwrap().to_string();
+    assert_eq!(opened["found"], json!(""));
+    assert_eq!(opened["session"]["tabList"].as_array().unwrap().len(), 1);
+    // open again: the same tab, shown; closed, it is reopened
+    ask(&api, "capture/take", json!({ "mode": "screen" }));
+    let again = ask(&api, "capture/open", json!({ "path": path }));
+    assert_eq!((again["found"].as_str(), again["id"].as_str(), again["session"]["activeId"].as_str()), (Some("tab"), Some(id.as_str()), Some(id.as_str())));
+    assert_eq!(again["session"]["tabList"].as_array().unwrap().len(), 2);
+    ask(&api, "tab/close", json!({ "id": id }));
+    let reopened = ask(&api, "capture/open", json!({ "path": path }));
+    assert_eq!((reopened["found"].as_str(), reopened["session"]["tabList"].as_array().unwrap().len()), (Some("closed"), 2));
+    // what is no picture, or a broken one: refused, no tab
+    let text = dir.join("notes.txt");
+    std::fs::write(&text, "not a picture").unwrap();
+    let broken = dir.join("broken.png");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.truncate(40);
+    std::fs::write(&broken, bytes).unwrap();
+    for bad in [&text, &broken, &dir.join("missing.png")] {
+        assert_ne!(refused(&api, "capture/open", json!({ "path": bad.to_string_lossy() })), 0);
+    }
+    assert_eq!(ask(&api, "session/get", json!({}))["tabList"].as_array().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_kept_in_its_png_is_edited_again_once_the_capture_is_forgotten() {
+    let dir = data_dir("edit-file");
+    let api = Api::open(&dir).unwrap();
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": dir.join("saved").to_string_lossy() }));
+    ask(&api, "config/set", json!({ "key": "save.isEditKept", "value": true }));
+    let base = scap::capture::Frame::from_rgba(8, 6, [40, 40, 40, 255].repeat(8 * 6));
+    let id = api.call_bytes("capture/add", &json!({ "mode": "paste" }), &scap::image_ops::png_encode(&base, true).unwrap())["data"]["id"].as_str().unwrap().to_string();
+    let shape = json!({ "id": "s1", "kind": "rect", "x": 1, "y": 1, "w": 4, "h": 3, "color": "#e7000b", "width": 1 });
+    ask(&api, "capture/state/set", json!({ "id": id, "annotationList": [shape] }));
+    // the page hands in the picture with the shapes drawn into it
+    let picture = scap::capture::Frame::from_rgba(8, 6, [200, 200, 200, 255].repeat(8 * 6));
+    let saved = api.call_bytes("capture/save", &json!({ "id": id }), &scap::image_ops::png_encode(&picture, false).unwrap());
+    assert_eq!(saved["code"], json!(0), "{}", saved["message"]);
+    assert_eq!(saved["data"]["isEditKept"], json!(true));
+    let path = saved["data"]["path"].as_str().unwrap().to_string();
+    // forgotten and released: the app knows nothing of it
+    ask(&api, "capture/forget", json!({ "id": id }));
+    ask(&api, "tab/release", json!({ "id": id }));
+    let opened = ask(&api, "capture/open", json!({ "path": path }));
+    assert_eq!(opened["isEditRestored"], json!(true));
+    let tab = opened["session"]["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == opened["id"]).cloned().unwrap();
+    assert_eq!(tab["annotationList"], json!([shape]));
+    assert_eq!(tab["isDirty"], json!(false));
+    assert_eq!(tab["saved"]["path"], json!(path));
+    // the image is the picture under the shapes, not the one saved
+    let version = tab["imageVersion"].as_str().unwrap();
+    let FileGot::Path(_, file) = api.file_get(&format!("capture/{}/{version}", tab["id"].as_str().unwrap())).unwrap() else { panic!() };
+    assert_eq!(scap::image_ops::decode(&std::fs::read(file).unwrap()).unwrap().bgra, base.bgra);
+    // changed by another program (its pixels): opened as a plain picture, saying why
+    let changed = dir.join("changed.png");
+    let document = scap::edit_file::edit_of_png(&std::fs::read(&path).unwrap()).unwrap().unwrap();
+    let other = scap::capture::Frame::from_rgba(8, 6, [120, 120, 120, 255].repeat(8 * 6));
+    std::fs::write(&changed, scap::edit_file::png_with_edit(&scap::image_ops::png_encode(&other, false).unwrap(), &document).unwrap()).unwrap();
+    let plain = ask(&api, "capture/open", json!({ "path": changed.to_string_lossy() }));
+    assert_eq!((plain["isEditRestored"].as_bool(), plain["editWhyNot"].as_str()), (None, Some("changed")));
+    // off: a PNG holds no drawing
+    ask(&api, "config/set", json!({ "key": "save.isEditKept", "value": false }));
+    let plain_id = opened["id"].as_str().unwrap();
+    let bare = dir.join("bare.png");
+    ask(&api, "capture/state/set", json!({ "id": plain_id, "annotationList": [shape] }));
+    let written = api.call_bytes("capture/save", &json!({ "id": plain_id, "path": bare.to_string_lossy() }), &scap::image_ops::png_encode(&picture, false).unwrap());
+    assert_eq!(written["data"]["isEditKept"], json!(false));
+    assert!(scap::edit_file::edit_of_png(&std::fs::read(&bare).unwrap()).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_name_format_of_the_first_versions_is_read_in_the_new_syntax() {
+    let dir = data_dir("name-pattern");
+    let api = Api::open(&dir).unwrap();
+    ask(&api, "config/set", json!({ "key": "save.nameFormat", "value": "[shot]_YYYYmmdd_{n:3}" }));
+    drop(api);
+    let api = Api::open(&dir).unwrap();
+    assert_eq!(ask(&api, "config/get", json!({}))["value"]["save.nameFormat"], json!("shot_${date:YYYYMMDD}_${n:3}"));
     let _ = std::fs::remove_dir_all(&dir);
 }

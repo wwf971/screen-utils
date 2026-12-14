@@ -11,11 +11,13 @@ pub const APP: &str = "screen-capture";
 pub fn declare_list() -> Vec<Value> {
     vec![
         json!({ "key": "save.dir", "type": "string", "default": "", "group": "save", "label": "Save folder", "description": "Where Save writes a capture, and where a recording is written. Empty: the Downloads folder of the account." }),
-        json!({ "key": "save.nameFormat", "type": "string", "default": crate::name_format::FORMAT_DEFAULT, "group": "save", "label": "File name format",
-                "description": "The name a capture is saved under, read at the time it was taken: YYYY mm dd HH MM SS ff (hundredths) fff ZZ (+09) ZZZZ (+0900) {n} {w} {h} {mode}; [text] as it is." }),
+        json!({ "key": "save.nameFormat", "type": "string", "default": crate::name_format::FORMAT_DEFAULT, "group": "save", "label": "File name pattern",
+                "description": "The name a capture is saved under, read at the time it was taken: ${date:YYYYMMDD_HHmmss} (YYYY MM DD HH mm ss SSS SS Z ZZ), ${zone} (+09), ${n} ${n:4}, ${width} ${height} ${mode}; the rest as it is." }),
         json!({ "key": "save.zone", "type": "string", "default": "local", "group": "save", "label": "Time zone of the name", "description": "local, UTC, a distance from UTC (+09:00) or the name of a zone (Asia/Tokyo)." }),
         json!({ "key": "save.format", "type": "enum", "default": "png", "valueList": ["png", "jpg"], "group": "save", "label": "Image format" }),
         json!({ "key": "save.jpgQuality", "type": "number", "default": 90, "min": 1, "max": 100, "group": "save", "label": "JPEG quality" }),
+        json!({ "key": "save.isEditKept", "type": "boolean", "default": false, "group": "save", "label": "Keep the drawing editable in a saved PNG",
+                "description": "A PNG saved then holds its shapes and the picture under them: opened again, here or on another machine, its shapes can still be moved, changed or removed. The file grows, and what a shape covers stays in it: leave this off for a picture whose covered parts must not be seen." }),
         json!({ "key": "save.isAskEachTime", "type": "boolean", "default": false, "group": "save", "label": "Ask where to save each time", "description": "Off: Save writes into the save folder under the formatted name at once." }),
         json!({ "key": "capture.isPointerIncluded", "type": "boolean", "default": false, "group": "capture", "label": "Include the pointer" }),
         json!({ "key": "capture.isWindowHidden", "type": "boolean", "default": true, "group": "capture", "label": "Hide the editor while capturing" }),
@@ -31,8 +33,10 @@ pub fn declare_list() -> Vec<Value> {
         json!({ "key": "record.isPointerIncluded", "type": "boolean", "default": true, "group": "record", "label": "Include the pointer" }),
         json!({ "key": "edit.mode", "type": "enum", "default": "everyday", "valueList": ["everyday", "precise"], "group": "edit", "label": "Editing mode",
                 "description": "Everyday: a press on a shape selects it whatever tool is in hand, and a drag moves it; a tool draws where nothing is drawn. Precise: a tool draws wherever it is pressed, and Select alone selects, as in a professional editor." }),
-        json!({ "key": "tab.closedKeepCount", "type": "number", "default": 30, "min": 0, "max": 500, "group": "tab", "label": "Closed tabs kept", "description": "How many closed tabs can still be reopened; an older one is released (into the trash, when no file holds it)." }),
-        json!({ "key": "trash.keepDays", "type": "number", "default": 30, "min": 1, "max": 3650, "group": "tab", "label": "Days the trash keeps a capture", "description": "A capture released while no file holds it waits in the trash so many days, then is removed for good. The trash can be emptied at any time." }),
+        json!({ "key": "edit.textResize", "type": "enum", "default": "wrap", "valueList": ["wrap", "scale"], "group": "edit", "label": "A text box resized",
+                "description": "Lines broken: the letters keep their size, the width of the box decides where its lines break. Letters scaled: the letters grow and shrink with the box." }),
+        json!({ "key": "tab.closedKeepCount", "type": "number", "default": 30, "min": 0, "max": 500, "group": "tab", "label": "Closed tabs kept", "description": "How many closed tabs can still be reopened; an older one is released (into the trashbin, when no file holds it)." }),
+        json!({ "key": "trash.keepDays", "type": "number", "default": 30, "min": 1, "max": 3650, "group": "tab", "label": "Days the trashbin keeps a capture", "description": "A capture released while no file holds it waits in the trashbin so many days, then is removed for good. The trashbin can be emptied at any time." }),
         json!({ "key": "window.isCloseToTray", "type": "boolean", "default": true, "group": "window", "label": "Closing the window keeps the app in the tray", "description": "The keys of the whole system go on answering." }),
         json!({ "key": "app.language", "type": "enum", "default": "auto", "valueList": ["auto", "en", "ja", "zh"], "group": "window", "label": "Language" }),
     ]

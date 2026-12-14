@@ -47,12 +47,12 @@ The grammar and the files are react-doc's keyboard maps (`@react-doc/main/doc_pa
 
 ## The settings
 
-The tab *Keys* lists every command with its key, a second key, and where it answers (*Everywhere* or *In the editor*, for a command that may be either). A field is pressed, then the key (`HotkeyField` of the kit; Backspace clears it). What is shown is a draft: nothing is written until *Save*.
+The tab *Keys* is the kit's table of shortcuts (`HotkeyTable`: the app gives its commands as rows, its grammar, and where a command may answer): every command with its key, a second key, and where it answers (*Everywhere* or *In the editor*, for a command that may be either). A field is pressed, then the key (`HotkeyField` of the kit; Backspace clears it); **or the key is chosen with buttons** (the keyboard button in the field, `HotkeyPick`: Ctrl, Shift, Alt, Win as toggles, then a key of the groups the grammar knows; what they make shown before it is taken), for a key whose press never reaches the page: one another program holds, or one of the app's own keys of the whole system (Alt+Q pressed in the settings takes a screenshot). What is shown is a draft: nothing is written until *Save*.
 
 - What the stack says now is read command by command (`keyListByApi`: a key under the command of its topmost binding, in the order the maps say them).
 - *Save* writes the smallest map that makes the stack say what is wanted (`ownBindingList`): a default binding no longer wanted is unbound unless a wanted binding of the same key stands over it already; a wanted binding the default does not have is bound. A key kept in the window keeps the condition the default gave its command (`!textFocused`).
 - A key given to two commands marks both rows and keeps *Save* greyed out, with why.
-- **The rows are searched** above the table: by what is typed, every word in a name of the command (as shown, in English, its group, its api) or the text one of its keys however it is written (`Ctrl+Shift+T`, `ctrl shift t`, and read by the grammar: `mod+d`, `cmd+d` as this machine means it: `keyRowMatches`); or by a key pressed into the field beside it (`HotkeyField`), which keeps the commands having that key.
+- **The rows are searched** above the table: by what is typed, every word in a name of the command (as shown, in English, its group, its api) or the text one of its keys however it is written (`Ctrl+Shift+T`, `ctrl shift t`, and read by the grammar: `mod+d`, `cmd+d` as this machine means it: the kit's `hotkeyRowMatches` given the grammar's `keyCanonical`); or by a key pressed or chosen into the field beside it (`HotkeyField`), which keeps the commands having that key.
 - *Back to the default keys* makes the draft what the default map alone says.
 
 ## The listener

@@ -1,6 +1,6 @@
 # Agent guide
 
-Screen Capture (`scap`): screenshots and recordings of the screen, taken by keys of the whole system, edited in tabs. This repository is the app; the folder holding it (`../AGENTS.md`) and the one above (`../../AGENTS.md`: react-doc-apps, what its projects share) are read first.
+Screen Capture (`scap`): screenshots and recordings of the screen, taken by keys of the whole system, edited in tabs. This repository is the app; the folder holding it (`../AGENTS.md`), the one above (`../../AGENTS.md`: rust-apps, and the Rust code its programs share in `rust-common/`) and react-doc-apps' guide (`@react-doc-apps/AGENTS.md`: the Material UI kit its pages are drawn with) are read first.
 
 ```text
 core/                    the crate scap: every capability, an api each; no window (doc/scap_impl.md)
@@ -24,11 +24,12 @@ doc/                     scap_core.md (the model), scap_impl*.md (a layer each),
 
 - **Anything**: `doc/scap_core.md`: what a capture, a tab, a recording, the config and the keys are, and where each is kept.
 - **A capability** (a capture mode, an operation on an image, a setting): `doc/scap_impl.md`. **It is an api of the core** (`core/src/api.rs`), tested by `core/tests/api_test.rs` against the stand-in screen; the window and the pages only call it. A setting is a declared key of `core/src/config.rs`, drawn by the settings from its declaration.
-- **A piece of UI**: `../../AGENTS.md` (*The general components*), then `doc/scap_impl_ui.md`. **The menu bar, the toolbar, the tabs, the status bar and the field of a key are components of react-comp-misc's Material UI kit** (`MenuBar`, `ToolRibbon`, `TabStrip`, `StatusBar`, `HotkeyField`); what they lack is added there, general. Every text goes through `t()` and has its Japanese and Chinese (`app/frontend/src/i18n-ja.js`, `i18n-zh.js`; `npm run test:frontend` holds them).
+- **A piece of UI**: `@react-doc-apps/AGENTS.md` (*The general components*), then `doc/scap_impl_ui.md`. **The menu bar, the toolbar, the tabs, the status bar, the field of a key and the table of keys are components of react-comp-misc's Material UI kit** (`MenuBar`, `ToolRibbon`, `TabStrip`, `StatusBar`, `HotkeyField`, `HotkeyTable`); what they lack is added there, general. Every text goes through `t()` and has its Japanese and Chinese (`app/frontend/src/i18n-ja.js`, `i18n-zh.js`; `npm run test:frontend` holds them).
 - **A command or a key**: `doc/scap_impl_hotkey.md`. **A command is a line of `core/src/command.rs`; its default key a line of `core/hotkey/default.yaml`; the grammar is react-doc's** (`core/tests/fixture/hotkey-case.json` holds the core and react-doc's module to the same cases).
-- **What is kept on disk**: `core/src/store.rs` and `react-doc-package/screen-capture/type.yaml`. **Items are written by react-doc-core** (`../../react-doc-core-rust/`, `doc/core_embed.md` there); never a file of the asset layer written here by hand.
+- **What is kept on disk**: `core/src/store.rs` and `react-doc-package/screen-capture/type.yaml`. **Items are written by react-doc-core** (`@react-doc-apps/react-doc-core-rust/`, `doc/core_embed.md` there); never a file of the asset layer written here by hand.
 - **The windows, the tray, the keys of the system**: `doc/scap_impl_window.md`. **Look at the real Windows build** (`doc/scap_impl_build.md#looking-at-the-windows-build`): screens of several scalings, the fading of windows and the content security policy only show there.
-- **Build or deliver**: `doc/scap_impl_build.md`. `launch-dev sc` (build here), `launch-dev sc-win` (build and send to the test machine).
+- **Build or deliver**: `doc/scap_impl_build.md`. `launch-dev sc` (build here), `launch-dev sc-win` (build and send to the test machine), `launch-dev sc-release` (build and publish the one GitHub release, `latest`).
+- **Something general** (a path read as a person types it, a time written by a pattern, a file into the Recycle Bin, a text kept in a PNG): **a crate of `../../rust-common/`** (`../../rust-common/AGENTS.md`), which `core/` takes by path (`core/src/data_dir.rs`, `name_format.rs`, `trash.rs`, `process.rs`, `edit_file.rs`, `error.rs` keep only the app's own beside it).
 - **What is not built yet**: `doc/scap_impl_TODO.md`.
 
 ## Tests

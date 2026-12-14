@@ -22,7 +22,8 @@ function shapeOfClip(said) {
   if (said.kind === 'text') {
     if (!isText(said.text) || ![said.x, said.y, said.size].every(isNumber)) return null;
     return { ...base, x: said.x, y: said.y, text: said.text, size: said.size,
-      ...(TEXT_STYLE_LIST.includes(said.textStyle) ? { textStyle: said.textStyle } : {}), ...(isText(said.lang) ? { lang: said.lang } : {}) };
+      ...(TEXT_STYLE_LIST.includes(said.textStyle) ? { textStyle: said.textStyle } : {}), ...(isText(said.lang) ? { lang: said.lang } : {}),
+      ...(isNumber(said.w) && said.w > 0 ? { w: said.w } : {}) };
   }
   if (!isNumber(said.width)) return null;
   if (said.kind === 'line' || said.kind === 'arrow') {

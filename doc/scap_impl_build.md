@@ -4,7 +4,7 @@
 
 ## What the pages take
 
-`app/script-build/locate.js` finds, before anything is built: **react-comp-misc** (`SCAP_REACT_COMP_MISC`, else the checkout beside the year folders), whose Material UI kit the pages are drawn with, and **react-doc** (`SCAP_REACT_DOC`, else its checkout), for the one module of its source the keys are read by. The core takes **react-doc-core** by a path of its `Cargo.toml` (`../../../react-doc-core-rust/core`).
+`app/script-build/locate.js` finds, before anything is built: **react-comp-misc** (`SCAP_REACT_COMP_MISC`, else the checkout beside the year folders), whose Material UI kit the pages are drawn with, and **react-doc** (`SCAP_REACT_DOC`, else its checkout), for the one module of its source the keys are read by. The core takes **react-doc-core** by a path of its `Cargo.toml` (`../../../../react-doc-apps/react-doc-core-rust/core`), and **the crates of rust-common** the same way (`../../../rust-common/{error,system,data-folder,time-pattern,png-text}`: `@rust-apps/rust-common/AGENTS.md`). The repository stands in `2026/rust-apps/screen-utils/main/` (it was `2026/react-doc-apps/screen-capture/main/` until 2026-12-13): those paths, and the year folders `locate.js` looks beside, are from there.
 
 <a id="running-it-from-the-source"></a>
 
@@ -31,7 +31,7 @@ node script-build/run-build.js win     # build/win/ScreenCapture.exe: one file, 
 node script-build/run-build.js mac     # build/mac/ScreenCapture.app (the stand-in screen)
 ```
 
-The Windows build needs the Rust target `x86_64-pc-windows-msvc`, `cargo-xwin` and LLVM (`brew install llvm lld`), as the Migration check execution tool's does (`@react-doc-apps/db-migration/check-exec-rust/README.md`). On the machine the exe needs the WebView2 runtime (part of Windows 11) and nothing else. The icon: `app/icon/{date}/icon.svg`, its files derived by db-migration-tool's `icon_derive.py`.
+The Windows build needs the Rust target `x86_64-pc-windows-msvc`, `cargo-xwin` and LLVM (`brew install llvm lld`), as the Migration check execution tool's does (`@react-doc-apps/db-migration/rust-check-exec/README.md`). On the machine the exe needs the WebView2 runtime (part of Windows 11) and nothing else. The icon: `app/icon/{date}/icon.svg`, its files derived by db-migration-tool's `icon_derive.py`.
 
 <a id="delivering"></a>
 
@@ -51,6 +51,19 @@ launch-dev sc-win              # (screen-capture-win, scap-win) build win, then 
 6. starts it again in its tray (`--hidden`).
 
 **A quit first, a kill only when it does not quit**: a process killed leaves its icon in the tray, a second icon beside the new one, until the pointer passes over it. Should it still run after the kill, its file is renamed (`ScreenCapture.old-{time}.exe`; Windows lets a running exe be renamed) and the new one put in place for its next start; the old files are removed by a later delivery, once nothing runs them. The scheduled tasks and their files (`scap-deliver-*`, beside `app/`) are removed after.
+
+<a id="releasing"></a>
+
+## Releasing
+
+While the project is young there are **no version numbers: one release, `latest`, replaced by each release** (the versions in `Cargo.toml`, `tauri.conf.json` and `package.json` stay as they are until the project is stable enough for numbered releases).
+
+```sh
+launch-dev sc-release          # (screen-capture-release) build win, then app/script-build/release-latest.js
+cd app && node script-build/release-latest.js [--no-build]
+```
+
+The script zips `app\ScreenCapture.exe` as `ScreenCapture-windows-x64.zip` (**Windows only**: on macOS the app draws a stand-in screen, so no mac build is released), takes away the release `latest` and its tag, puts the tag on the commit checked out (which must be pushed: it refuses otherwise) and makes the release again; its notes say the commit and the time it was built. The download stays at one address: `https://github.com/wwf971/screen-utils/releases/download/latest/ScreenCapture-windows-x64.zip`.
 
 <a id="looking-at-the-windows-build"></a>
 

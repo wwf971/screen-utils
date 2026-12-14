@@ -7,7 +7,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
 import Box from '@mui/material/Box';
-import ButtonBase from '@mui/material/ButtonBase';
 import Chip from '@mui/material/Chip';
 import Switch from '@mui/material/Switch';
 import Tab from '@mui/material/Tab';
@@ -16,20 +15,26 @@ import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
-import { ActionButton, DataTable, DetailDialog, ExportIcon, ImportIcon, SearchField, SelectField, WhyDisabled } from '@wwf971/react-comp-misc/mui';
+import { ActionButton, DetailDialog, ExportIcon, ImportIcon, SelectField } from '@wwf971/react-comp-misc/mui';
 import { FolderField } from '@wwf971/react-comp-misc/mui/FormFields.jsx';
-import { HotkeyField } from '@wwf971/react-comp-misc/mui/HotkeyField.jsx';
+import { HotkeyTable } from '@wwf971/react-comp-misc/mui/HotkeyTable.jsx';
+import { hotkeyHasClash } from '@wwf971/react-comp-misc/mui/hotkey-table.js';
 import { NumberField } from '@wwf971/react-comp-misc/mui/NumberField.jsx';
 import { call } from '../api.js';
-import { keyLabel, keyListByApi, keyOfEvent, keyRowMatches, ownBindingList, tableBuild } from '../hotkey.js';
+import { keyCanonical, keyLabel, keyListByApi, keyOfEvent, ownBindingList, tableBuild } from '../hotkey.js';
 import { t } from '../i18n.js';
 import { settingsExport, settingsImportRead, settingsSave, store } from '../store.js';
 import { valueWordOf } from '../value-word.js';
 
 const TAB_LIST = [['save', 'Saving'], ['capture', 'Capture'], ['record', 'Recording'], ['key', 'Keys'], ['window', 'General']];
-const TOKEN_LIST = [
-  ['YYYY', 'year'], ['YY', 'year, 2 digits'], ['mm', 'month'], ['dd', 'day'], ['HH', 'hour'], ['MM', 'minute'], ['SS', 'second'], ['ff', 'hundredths of a second'], ['fff', 'milliseconds'],
-  ['ZZ', 'zone: +09'], ['ZZZZ', 'zone: +0900'], ['{n}', 'number of the capture'], ['{n:4}', 'number, 4 digits'], ['{w}', 'width'], ['{h}', 'height'], ['{mode}', 'region, screen, window, record'], ['[text]', 'text as it is'],
+// the values of a file name pattern, and the tokens of the time written inside ${date:…}
+const VALUE_LIST = [
+  ['${date:YYYYMMDD_HHmmss}', 'the date and time'], ['${zone}', 'zone: +09'], ['${n}', 'number of the capture'], ['${n:4}', 'number, 4 digits'],
+  ['${width}', 'width'], ['${height}', 'height'], ['${mode}', 'region, screen, window, record'],
+];
+const DATE_TOKEN_LIST = [
+  ['YYYY', 'year'], ['YY', 'year, 2 digits'], ['MM', 'month'], ['DD', 'day'], ['HH', 'hour'], ['mm', 'minute'], ['ss', 'second'], ['SS', 'hundredths of a second'], ['SSS', 'milliseconds'],
+  ['Z', 'zone: +09:00'], ['ZZ', 'zone: +0900'], ['[text]', 'text as it is'],
 ];
 const OFFSET_LIST = ['-12:00', '-11:00', '-10:00', '-09:00', '-08:00', '-07:00', '-06:00', '-05:00', '-04:00', '-03:00', '-02:00', '-01:00', '+01:00', '+02:00', '+03:00', '+03:30', '+04:00', '+05:00', '+05:30', '+06:00', '+07:00', '+08:00', '+09:00', '+09:30', '+10:00', '+11:00', '+12:00', '+13:00', '+14:00'];
 
@@ -89,7 +94,7 @@ const NameFormatField = observer(function NameFormatField({ format, zone, ext, o
   };
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, width: '100%' }}>
-      <TextField inputRef={input} value={format} onChange={(event) => onChange(event.target.value)} error={Boolean(message)} helperText={message || undefined} spellCheck={false} slotProps={{ htmlInput: { 'aria-label': t('File name format') } }} />
+      <TextField inputRef={input} value={format} onChange={(event) => onChange(event.target.value)} error={Boolean(message)} helperText={message || undefined} spellCheck={false} slotProps={{ htmlInput: { 'aria-label': t('File name pattern') } }} />
       <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, minHeight: 26, flexWrap: 'wrap' }}>
         <Typography variant="caption" color="text.secondary" sx={{ flex: 'none' }}>{t('Now gives')}</Typography>
         <Box sx={{ fontSize: 14, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }} aria-live="polite">
@@ -101,11 +106,14 @@ const NameFormatField = observer(function NameFormatField({ format, zone, ext, o
           <Box component="span" sx={{ color: 'text.secondary' }}>.{ext}</Box>
         </Box>
       </Box>
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-        {TOKEN_LIST.map(([token, word]) => (
-          <Chip key={token} label={token} title={t(word)} onClick={() => insert(token)} sx={{ height: 22, fontSize: 12, borderRadius: '5px', '& .MuiChip-label': { px: '6px' } }} />
-        ))}
-      </Box>
+      {[[VALUE_LIST, ''], [DATE_TOKEN_LIST, t('Inside ${date:…}')]].map(([list, heading]) => (
+        <Box key={heading} sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px' }}>
+          {heading ? <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>{heading}</Typography> : null}
+          {list.map(([token, word]) => (
+            <Chip key={token} label={token} title={t(word)} onClick={() => insert(token)} sx={{ height: 22, fontSize: 12, borderRadius: '5px', '& .MuiChip-label': { px: '6px' } }} />
+          ))}
+        </Box>
+      ))}
     </Box>
   );
 });
@@ -117,9 +125,6 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
   const [wanted, wantedSet] = useState(() => keyListByApi(table));
   const [isKeyChanged, isKeyChangedSet] = useState(false);
   const [zoneList, zoneListSet] = useState([]);
-  // the keys searched: by what is typed (a name or a key), or by a key pressed
-  const [keySearch, keySearchSet] = useState('');
-  const [keyFind, keyFindSet] = useState('');
   useEffect(() => { call('zone/list').then((got) => zoneListSet(got.zoneList)).catch(() => {}); }, []);
 
   const declareList = store.config.declareList ?? [];
@@ -132,18 +137,23 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
   const { isMac } = store.hotkey;
   const label = (key) => keyLabel(key, isMac);
 
-  // a key bound to two commands: both rows say so, and nothing is saved
-  const clashByKey = {};
-  for (const [api, keyList] of Object.entries(wanted)) for (const one of keyList) if (one.key) (clashByKey[one.key] ??= []).push(api);
-  const titleOf = (api) => t(store.hotkey.commandList.find((command) => command.api === api)?.title ?? api);
+  // the commands as rows of the table of keys (the kit's HotkeyTable): a key bound to two commands is
+  // said on both rows, and nothing is saved
+  const keyRowList = store.hotkey.commandList.map((command) => {
+    const keyList = wanted[command.api] ?? [];
+    return {
+      id: command.api, group: t(command.group), label: t(command.title), nameList: [command.title, command.group, command.api], keyList: keyList.map((one) => one.key),
+      ...(command.isGlobalAllowed
+        ? { scopeList: [{ value: 'global', label: t('Everywhere') }, { value: 'window', label: t('In the editor') }], scope: !keyList.length || keyList.every((one) => one.isGlobal) ? 'global' : 'window' }
+        : { scopeText: t('In the editor') }),
+    };
+  });
+  // a key of the whole system the system refused (another program holds it)
   const messageOf = (api, key) => {
-    if (!key) return '';
-    const other = (clashByKey[key] ?? []).filter((one) => one !== api);
-    if (other.length) return t('Also the key of: {command}', { command: other.map(titleOf).join(', ') });
     const told = store.globalList.find((one) => one.key === key && one.api === api);
     return told && !told.isRegistered && !isKeyChanged ? t('The system refused it: another program has this key.') : '';
   };
-  const hasClash = Object.values(clashByKey).some((apiList) => apiList.length > 1);
+  const hasClash = hotkeyHasClash(keyRowList);
   const keySet = (api, index, change) => {
     isKeyChangedSet(true);
     wantedSet((draft) => {
@@ -174,7 +184,7 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
     const value = valueOf(declare.key);
     if (declare.key === 'save.nameFormat') {
       return (
-        <Row key={declare.key} label={t(declare.label)} isWide description={t('The name a capture is saved under, read at the time it was taken. Letters that form a token are read as one: put a word that should stand as it is in [ ].')}>
+        <Row key={declare.key} label={t(declare.label)} isWide description={t('The name a capture is saved under, read at the time it was taken. A value stands in ${…}: the time in ${date:…}, written by its tokens; the rest stands as it is.')}>
           <NameFormatField format={value ?? ''} zone={valueOf('save.zone') ?? 'local'} ext={valueOf('save.format') ?? 'png'} onChange={(next) => valueSet(declare.key, next)} />
         </Row>
       );
@@ -188,7 +198,7 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
     }
     if (declare.key === 'save.zone') {
       return (
-        <Row key={declare.key} label={t(declare.label)} description={t('The zone the time of the name is written in (the token ZZ says it).')}>
+        <Row key={declare.key} label={t(declare.label)} description={t('The zone the time of the name is written in (${zone} says it).')}>
           <SelectField value={value ?? 'local'} onChange={(next) => valueSet(declare.key, next)} optionList={zoneOptionList.some((option) => option.value === value) ? zoneOptionList : [{ value, label: value }, ...zoneOptionList]} isSearchable sx={{ width: 260 }} fullWidth={false} />
         </Row>
       );
@@ -204,42 +214,6 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
     }
     return <Row key={declare.key} label={t(declare.label)} description={declare.description ? t(declare.description) : undefined}><ValueField declare={declare} value={value} onChange={(next) => valueSet(declare.key, next)} /></Row>;
   };
-
-  const keyRowAllList = store.hotkey.commandList.map((command) => ({ ...command, keyList: wanted[command.api] ?? [] }));
-  const keyRowList = keyRowAllList.filter((row) => {
-    if (keyFind && !row.keyList.some((one) => one.key === keyFind)) return false;
-    return keyRowMatches(keySearch, {
-      nameList: [t(row.title), row.title, t(row.group), row.group, row.api],
-      keyList: row.keyList.flatMap((one) => (one.key ? [one.key, label(one.key)] : [])),
-    }, isMac);
-  });
-  const keyColumnList = [
-    { key: 'group', title: 'Group', render: (row) => t(row.group), widthSample: 'Capture00' },
-    { key: 'title', title: 'Command', render: (row) => t(row.title) },
-    ...[0, 1].map((index) => ({
-      key: `key${index}`, title: index === 0 ? 'Key' : 'Second key', widthMin: 200,
-      render: (row) => (
-        <HotkeyField aria-label={`${t(row.title)}: ${t(index === 0 ? 'Key' : 'Second key')}`} value={row.keyList[index]?.key ?? ''} keyOfEvent={keyOfEvent} labelOf={label} width={180}
-          isDisabled={index === 1 && !row.keyList[0]?.key} disabledWhy={t('Give it a first key before a second one.')}
-          message={messageOf(row.api, row.keyList[index]?.key)} onChange={(key) => keySet(row.api, index, { key })} />
-      ),
-    })),
-    {
-      key: 'scope', title: 'Answers', widthMin: 210, isNoWrap: true,
-      render: (row) => {
-        if (!row.isGlobalAllowed) return <Typography variant="body2" color="text.secondary">{t('In the editor')}</Typography>;
-        const isGlobal = row.keyList.length ? row.keyList.every((one) => one.isGlobal) : true;
-        const group = (
-          <ToggleButtonGroup size="small" exclusive value={isGlobal ? 'global' : 'window'} disabled={!row.keyList[0]?.key} aria-label={`${t(row.title)}: ${t('Answers')}`}
-            onChange={(event, next) => { if (next) { isKeyChangedSet(true); wantedSet((draft) => ({ ...draft, [row.api]: (draft[row.api] ?? []).map((one) => ({ ...one, isGlobal: next === 'global' })) })); } }}>
-            <ToggleButton value="global" sx={{ height: '26px !important', px: '8px !important', whiteSpace: 'nowrap' }}>{t('Everywhere')}</ToggleButton>
-            <ToggleButton value="window" sx={{ height: '26px !important', px: '8px !important', whiteSpace: 'nowrap' }}>{t('In the editor')}</ToggleButton>
-          </ToggleButtonGroup>
-        );
-        return row.keyList[0]?.key ? group : <WhyDisabled why={t('It has no key yet.')}>{group}</WhyDisabled>;
-      },
-    },
-  ];
 
   return (
     <DetailDialog title={t('Settings')} width="md" onClose={onClose} actionLabel={t('Save')} busyKey="settings" onAction={save}
@@ -257,28 +231,17 @@ export const SettingsDialog = observer(function SettingsDialog({ tab: tabAsked, 
       </Tabs>
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehaviorY: 'contain', pr: 0.5 }}>
         {tab === 'key' ? (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-            <Typography variant="body2" color="text.secondary">
-              {t('Press a field, then the key. "Everywhere" keys answer while another program has the focus. Backspace clears a key.')}
-              {' '}
-              <ButtonBase disableRipple onClick={() => { isKeyChangedSet(true); wantedSet(keyListByApi(tableBuild({ ...store.hotkey, mapList: store.hotkey.mapList.slice(0, 1) }))); }} sx={{ color: 'info.main', fontSize: 'inherit', verticalAlign: 'baseline' }}>{t('Back to the default keys')}</ButtonBase>
-            </Typography>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-              <SearchField value={keySearch} onChange={keySearchSet} placeholder={t('Search by name or key (Ctrl+D)')} fullWidth={false} sx={{ width: 300 }} />
-              <Typography variant="body2" color="text.secondary">{t('or press the key:')}</Typography>
-              <HotkeyField aria-label={t('Find a command by pressing its key')} value={keyFind} keyOfEvent={keyOfEvent} labelOf={label} width={170} onChange={keyFindSet} />
-              <Typography variant="body2" color="text.secondary" sx={{ ml: 'auto', fontVariantNumeric: 'tabular-nums' }}>{t('{count} of {total}', { count: keyRowList.length, total: keyRowAllList.length })}</Typography>
-            </Box>
-            {keyRowList.length
-              ? <DataTable tableId="settings-key" columnList={keyColumnList} rowList={keyRowList} rowKey={(row) => row.api} />
-              : <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>{keyFind ? t('No command has the key {key}.', { key: label(keyFind) }) : t('No command matches.')}</Typography>}
-            <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{t('Kept in the keyboard map of the workspace: {file}', { file: store.hotkey.file })}</Typography>
-          </Box>
+          <HotkeyTable tableId="settings-key" rowList={keyRowList} keyOfEvent={keyOfEvent} labelOf={label} keyCanonical={(text) => keyCanonical(text, isMac)} isMac={isMac}
+            onKeyChange={(api, index, key) => keySet(api, index, { key })} messageOf={messageOf}
+            scopeTitle={t('Answers')} onScopeChange={(api, value) => { isKeyChangedSet(true); wantedSet((draft) => ({ ...draft, [api]: (draft[api] ?? []).map((one) => ({ ...one, isGlobal: value === 'global' })) })); }}
+            intro={t('"Everywhere" keys answer while another program has the focus.')}
+            onReset={() => { isKeyChangedSet(true); wantedSet(keyListByApi(tableBuild({ ...store.hotkey, mapList: store.hotkey.mapList.slice(0, 1) }))); }}
+            footer={t('Kept in the keyboard map of the workspace: {file}', { file: store.hotkey.file })} />
         ) : (
           <Box>
             {declareList.filter((declare) => declare.group === tab || (tab === 'window' && (declare.group === 'tab' || declare.group === 'edit'))).map(rowOf)}
             {tab === 'window' ? (
-              <Row label={t('Where the app keeps its data')} description={store.info?.dataDirProblem || t('The captures open, the closed tabs, the trash and these settings: frontend objects of a react-doc doc page.')}>
+              <Row label={t('Where the app keeps its data')} description={store.info?.dataDirProblem || t('The captures open, the closed tabs, the trashbin and these settings: frontend objects of a react-doc doc page.')}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
                   <Box sx={{ minWidth: 0, textAlign: 'right' }}>
                     <Typography variant="body2" sx={{ maxWidth: 360, overflowWrap: 'anywhere' }}>{store.info?.dataDir}</Typography>

@@ -15,6 +15,8 @@
 
 `main`: the system's own title bar. **Closed, the app stays in the tray** (`window.isCloseToTray`) and its keys go on answering; *Quit* (the menu *File*, the tray) ends it. A second start of the app shows the editor of the first (single instance); a copy given a data folder of its own (`SCAP_DATA_DIR`: a test instance, a second workspace) runs beside it, its keys of the whole system refused while the first holds them. Started with `--hidden`, the app is its tray and its keys alone. **Started with `--quit`, it asks the copy running to quit** (the second start hands its arguments to the first, which runs `app/quit`: a recording going is stopped and kept, the icon of the tray removed), and starts nothing when none runs: the delivery replaces the exe so ([scap_impl_build.md](scap_impl_build.md#delivering)). **The app ends by quitting, never by being killed**: Tauri takes its icon out of the tray as it quits (`cleanup_before_exit`), and a process killed cannot, its icon left there until the pointer passes over it.
 
+**Files dropped on the editor** are Tauri's (`WindowEvent::DragDrop`, the drop of files on a webview being the window's): held over it, the page is told `scap:drop { state: over }` and marks where they will open; let go, `{ state: drop, pathList }`, and the page opens each by `capture/open` as *File › Open* does; gone away, `{ state: leave }`. In a browser (`scap serve`) the page takes the same events as events of the page (`window.dispatchEvent(new CustomEvent('scap:drop', { detail }))`), as the tests do.
+
 ## A capture
 
 ```text

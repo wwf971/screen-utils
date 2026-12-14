@@ -544,6 +544,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "common-data-folder"
+version = "0.1.0"
+dependencies = [
+ "common-error",
+ "dirs 6.0.0",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
+name = "common-error"
+version = "0.1.0"
+
+[[package]]
+name = "common-png-text"
+version = "0.1.0"
+dependencies = [
+ "common-error",
+ "crc32fast",
+ "flate2",
+]
+
+[[package]]
+name = "common-system"
+version = "0.1.0"
+dependencies = [
+ "common-error",
+ "windows",
+]
+
+[[package]]
+name = "common-time-pattern"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "common-error",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3150,8 +3190,14 @@ dependencies = [
 name = "scap"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "common-data-folder",
+ "common-error",
+ "common-png-text",
+ "common-system",
+ "common-time-pattern",
  "dirs 6.0.0",
  "gif",
  "image",
@@ -3160,6 +3206,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tiny_http",
  "windows",
 ]

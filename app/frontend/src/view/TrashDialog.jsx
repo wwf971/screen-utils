@@ -1,7 +1,7 @@
 // The trash (doc/scap_core.md#release-and-the-trash): the captures released while no file held them,
 // the newest first, each with its picture, when it was taken and released, and how long it still waits
 // (trash.keepDays) before it is removed for good. Restored, a capture is a tab again; deleted, it is gone.
-// The trash is emptied at once, after a question.
+// The trashbin is emptied at once, after a question.
 import { useState } from 'react';
 import { observer } from 'mobx-react-lite';
 import Box from '@mui/material/Box';
@@ -51,9 +51,9 @@ export const TrashDialog = observer(function TrashDialog({ onClose }) {
   ];
   return (
     <>
-      <DetailDialog title={t('Trash')} width="lg" onClose={onClose}
+      <DetailDialog title={t('Trashbin')} width="lg" onClose={onClose}
         headerActions={(
-          <ActionButton variant="text" color="error" icon={<DeleteForeverOutlined />} disabled={!trashList.length} disabledWhy={t('The trash is empty.')} onClick={() => isAskingSet(true)}>{t('Empty the trash')}</ActionButton>
+          <ActionButton variant="text" color="error" icon={<DeleteForeverOutlined />} disabled={!trashList.length} disabledWhy={t('The trashbin is empty.')} onClick={() => isAskingSet(true)}>{t('Empty the trashbin')}</ActionButton>
         )}>
         <Typography variant="body2" color="text.secondary" sx={{ flex: 'none' }}>
           {t('A capture released while no file holds it waits here {days} days, then is removed for good (Settings, General). Restored, it is a tab again.', { days: keepDays })}
@@ -61,11 +61,11 @@ export const TrashDialog = observer(function TrashDialog({ onClose }) {
         <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehaviorY: 'contain' }}>
           {trashList.length
             ? <DataTable tableId="trash" columnList={columnList} rowList={trashList} rowKey={(row) => row.id} />
-            : <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>{t('The trash is empty.')}</Typography>}
+            : <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>{t('The trashbin is empty.')}</Typography>}
         </Box>
       </DetailDialog>
       {isAsking ? (
-        <FormDialog title={t('Empty the trash?')} lead={t('{count} captures are removed for good: they cannot be restored.', { count: trashList.length })}
+        <FormDialog title={t('Empty the trashbin?')} lead={t('{count} captures are removed for good: they cannot be restored.', { count: trashList.length })}
           actionLabel={t('Delete for good')} actionColor="error" busyKey="trash" onClose={() => isAskingSet(false)}
           onAction={async () => { if (await trashClear()) isAskingSet(false); }} />
       ) : null}

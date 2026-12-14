@@ -12,8 +12,19 @@ gif = "0.13"
 # a video cut without being encoded again (lossless: from a key frame on, its frames copied): record/trim.rs
 mp4 = "0.14"
 # react-doc's local backend in Rust: the files of its asset layer (store.rs)
-react-doc-core = { path = "../../../react-doc-core-rust/core" }
+react-doc-core = { path = "../../../../react-doc-apps/react-doc-core-rust/core" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+# the drawing of a capture kept in the PNG it is saved as (edit_file.rs): the picture it was drawn over,
+# the hash of the picture saved
+base64 = "0.23"
+sha2 = "0.11"
+# what rust-apps share (../../../rust-common/AGENTS.md): the error of an answer, the system (Recycle Bin, a
+# process waited for), the data folder moved, texts written from a time by a pattern, a text kept in a PNG
+common-error = { path = "../../../rust-common/error" }
+common-system = { path = "../../../rust-common/system" }
+common-data-folder = { path = "../../../rust-common/data-folder" }
+common-time-pattern = { path = "../../../rust-common/time-pattern" }
+common-png-text = { path = "../../../rust-common/png-text" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"

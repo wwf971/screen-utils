@@ -45,7 +45,7 @@ pub const COMMAND_LIST: &[Command] = &[
     command("tab/closeOthers", "Tab", "Close the other tabs", false),
     command("tab/closeAll", "Tab", "Close all tabs", false),
     command("tab/release", "Tab", "Release the tab", false),
-    command("tab/trash", "Tab", "Trash…", false),
+    command("tab/trash", "Tab", "Trashbin…", false),
     command("tab/restore", "Tab", "Reopen the closed tab", false),
     command("tab/next", "Tab", "Next tab", false),
     command("tab/previous", "Tab", "Previous tab", false),

@@ -43,6 +43,7 @@ use crate::command::{command_list_view, command_of};
 use crate::config::{flag_of, number_of, text_of};
 use crate::error::{CODE_OK, Error, Result, conflict, external, invalid, not_found};
 use crate::hotkey::{self, Binding, KeyMap};
+use crate::edit_file;
 use crate::image_ops;
 use crate::name_format::{self, NameVars, Zone};
 use crate::record::{self, RecordFormat, RecordOption, Recorder};
@@ -144,6 +145,15 @@ fn content_type_of(ext: &str) -> &'static str {
         "mp4" => "video/mp4",
         _ => "application/octet-stream",
     }
+}
+
+/// whether two paths name the same file: the same once made whole, else the same text (on Windows
+/// whatever the case of its letters and the way of its slashes)
+fn path_same(one: &str, other: &str) -> bool {
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+        return a == b;
+    }
+    if cfg!(windows) { one.replace('/', "\\").eq_ignore_ascii_case(&other.replace('/', "\\")) } else { one == other }
 }
 
 fn ext_of(path: &str) -> String {
@@ -279,6 +289,12 @@ impl Inner {
         Ok(capture)
     }
 
+    /// the image of a capture as it is kept: the bytes of its PNG
+    fn image_png(&self, capture: &Capture) -> Result<Vec<u8>> {
+        let file = self.store.version_file(&capture.image_key(), &capture.image_version).ok_or_else(|| not_found(format!("the image of {} is gone", capture.name)))?;
+        Ok(std::fs::read(file)?)
+    }
+
     fn image_read(&self, capture: &Capture) -> Result<Frame> {
         let file = self.store.version_file(&capture.image_key(), &capture.image_version).ok_or_else(|| not_found(format!("the image of {} is gone", capture.name)))?;
         image_ops::decode(&std::fs::read(file)?)
@@ -332,6 +348,10 @@ impl Api {
         std::fs::create_dir_all(data_dir)?;
         let store = Store::open(data_dir)?;
         let mut session = Session::read(&store);
+        // a file name format of the first versions (bare tokens) written once in the syntax of ${…}
+        if let Some(upgraded) = store.config_get()["value"]["save.nameFormat"].as_str().and_then(name_format::format_upgrade) {
+            store.config_set("save.nameFormat", &json!(upgraded))?;
+        }
         let value_by_key = store.config_get()["value"].clone();
         let keep_count = number_of(&value_by_key, "tab.closedKeepCount") as usize;
         if session.data.closed_list.len() > keep_count {
@@ -613,11 +633,7 @@ impl Api {
             "hotkey/set" => self.hotkey_set(param),
             "session/get" => Ok(self.lock().session.view()),
             "capture/take" => self.capture_take(param),
-            "capture/open" => {
-                let path = param_need(param, "path")?;
-                let read = std::fs::read(path).map_err(|error| not_found(format!("{path} could not be read: {error}")))?;
-                self.capture_add(&json!({ "mode": "file", "path": path }), &read)
-            }
+            "capture/open" => self.capture_open(param),
             "capture/add" => self.capture_add(param, bytes),
             "frozen/take" => self.frozen_take(),
             "frozen/crop" => self.frozen_crop(param),
@@ -875,6 +891,81 @@ impl Api {
         Ok(inner.answer(&capture.id))
     }
 
+    /// A file opened as a tab (File › Open, a file dropped on the window): a file a tab holds already
+    /// shows that tab (a closed one is reopened); what is no picture this app reads (PNG, JPEG, BMP), or
+    /// is broken, is refused and no tab is made. A PNG keeping a drawing (edit_file.rs) whose pixels are
+    /// still those it was saved with opens as that drawing, its shapes to be edited again; changed since
+    /// by another program, it opens as a plain picture and says why (`editWhyNot`). Answers `found`:
+    /// `tab` | `closed` | `` (opened), and `isEditRestored`.
+    fn capture_open(&self, param: &Value) -> Result<Value> {
+        let path = param_need(param, "path")?;
+        {
+            let mut inner = self.lock();
+            let same = |held: &str| path_same(held, path);
+            let held_by = |capture: &Capture| capture.saved.as_ref().is_some_and(|saved| same(&saved.path)) || capture.source["path"].as_str().is_some_and(same);
+            if let Some(id) = inner.session.data.tab_list.iter().find(|id| inner.session.capture(id).is_ok_and(held_by)).cloned() {
+                inner.session.data.active_id = id.clone();
+                inner.session.write(&inner.store)?;
+                let mut answer = inner.answer(&id);
+                answer["found"] = json!("tab");
+                return Ok(answer);
+            }
+            if let Some(id) = inner.session.data.closed_list.iter().map(|closed| closed.id.clone()).find(|id| inner.session.capture(id).is_ok_and(held_by)) {
+                let inner_ref = &mut *inner;
+                inner_ref.session.tab_restore(&inner_ref.store, Some(&id))?;
+                let mut answer = inner.answer(&id);
+                answer["found"] = json!("closed");
+                return Ok(answer);
+            }
+        }
+        let file_name = Path::new(path).file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
+        let bytes = std::fs::read(path).map_err(|error| not_found(format!("{path} could not be read: {error}")))?;
+        match image::guess_format(&bytes) {
+            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Bmp) => {}
+            _ => return Err(invalid(format!("{file_name} is not a picture this app opens: PNG, JPEG or BMP"))),
+        }
+        let frame = image_ops::decode(&bytes).map_err(|error| invalid(format!("{file_name} is broken: {}", error.message)))?;
+        let edit = edit_file::edit_of_png(&bytes);
+        let mut edit_why_not = String::new();
+        if let Ok(Some(document)) = &edit {
+            if document["pictureHash"].as_str() == Some(edit_file::picture_hash(&frame).as_str()) {
+                if let Ok(answer) = self.capture_open_edit(path, document) {
+                    return Ok(answer);
+                }
+                edit_why_not = "unreadable".into();
+            } else {
+                edit_why_not = "changed".into();
+            }
+        } else if edit.is_err() {
+            edit_why_not = "unreadable".into();
+        }
+        let mut answer = self.capture_add(&json!({ "mode": "file", "path": path }), &bytes)?;
+        answer["found"] = json!("");
+        if !edit_why_not.is_empty() {
+            answer["editWhyNot"] = json!(edit_why_not);
+        }
+        Ok(answer)
+    }
+
+    /// a PNG keeping a drawing opened as it: the picture under the shapes, the shapes, bound to the file
+    fn capture_open_edit(&self, path: &str, document: &Value) -> Result<Value> {
+        let image = edit_file::image_of(document)?;
+        let base = image_ops::decode(&image)?;
+        let annotation_list = document["annotationList"].as_array().cloned().ok_or_else(|| invalid("the drawing in the file holds no shapes"))?;
+        let mut inner = self.lock();
+        let time = document["time"].as_str().and_then(name_format::time_parse).unwrap_or_else(Utc::now);
+        let mut capture = inner.capture_new(&base, "file", json!({ "path": path, "isEdit": true }), time, Some(&image))?;
+        capture.name = Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or(capture.name);
+        capture.annotation_list = annotation_list;
+        capture.saved = Some(Saved { path: path.to_string(), time: capture.time.clone(), stamp: capture.stamp() });
+        let inner_ref = &mut *inner;
+        inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
+        let mut answer = inner.answer(&capture.id);
+        answer["found"] = json!("");
+        answer["isEditRestored"] = json!(true);
+        Ok(answer)
+    }
+
     fn capture_add(&self, param: &Value, bytes: &[u8]) -> Result<Value> {
         if bytes.is_empty() {
             return Err(invalid("no image is handed in"));
@@ -954,7 +1045,15 @@ impl Api {
             image_ops::decode(bytes)?
         };
         let value_by_key = inner.value_by_key();
-        let written = if format == "jpg" { image_ops::jpeg_encode(&frame, number_of(&value_by_key, "save.jpgQuality").clamp(1.0, 100.0) as u8)? } else { image_ops::png_encode(&frame, false)? };
+        let mut written = if format == "jpg" { image_ops::jpeg_encode(&frame, number_of(&value_by_key, "save.jpgQuality").clamp(1.0, 100.0) as u8)? } else { image_ops::png_encode(&frame, false)? };
+        // the drawing kept in the PNG, to be edited again when it is opened (edit_file.rs): asked for, and
+        // only where shapes are drawn (a picture alone is its own file)
+        let is_edit_kept = format == "png" && flag_of(&value_by_key, "save.isEditKept") && !capture.annotation_list.is_empty();
+        if is_edit_kept {
+            let image = inner.image_png(&capture)?;
+            let document = edit_file::document_make(&serde_json::to_value(&capture).unwrap_or(Value::Null), &capture.annotation_list, &image, &frame);
+            written = edit_file::png_with_edit(&written, &document)?;
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| external(format!("the folder {} could not be made: {error}", dir.display())))?;
         }
@@ -970,6 +1069,7 @@ impl Api {
         let mut answer = inner.answer(&capture.id);
         answer["path"] = json!(path.to_string_lossy());
         answer["size"] = json!(written.len());
+        answer["isEditKept"] = json!(is_edit_kept);
         Ok(answer)
     }
 

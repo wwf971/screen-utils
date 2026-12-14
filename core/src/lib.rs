@@ -14,6 +14,7 @@ pub mod capture;
 pub mod command;
 pub mod config;
 pub mod data_dir;
+pub mod edit_file;
 pub mod error;
 pub mod hotkey;
 pub mod image_ops;

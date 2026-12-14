@@ -2,7 +2,7 @@
 // that draws it for the page and for the picture that is saved.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pathOf, rectNormal, shapeBounds, shapeIsWorth, shapeListSvg, shapeMove, shapeScale, shapeSvg, textFontOf, textLangOf } from '../src/draw/shape.js';
+import { pathOf, rectNormal, shapeBounds, shapeFit, shapeIsWorth, shapeListBounds, shapeListSvg, shapeMove, shapeScale, shapeSvg, textFontOf, textLangOf, textLineListOf } from '../src/draw/shape.js';
 
 const rect = { id: 'a', kind: 'rect', x: 10, y: 20, w: 30, h: 40, color: '#e7000b', width: 3 };
 const arrow = { id: 'b', kind: 'arrow', x1: 0, y1: 0, x2: 100, y2: 0, color: '#2b7fff', width: 4 };
@@ -75,4 +75,39 @@ test('a line drawn by hand is a curve through the middles of its stretches; a cu
   const pen = { id: 'p', kind: 'pen', pointList, color: '#000', width: 3 };
   assert.ok(shapeSvg({ ...pen, isSmooth: true }).includes('<path d="M0,0Q10,0 10,5'));
   assert.ok(shapeSvg(pen).includes('<polyline points="0,0 10,0 10,10 20,10.25"'));
+});
+
+test('a shape fitted to a box larger or smaller keeps the thickness of its lines', () => {
+  const from = { x: 10, y: 20, w: 30, h: 40 };
+  assert.deepEqual(shapeFit(rect, from, { x: 0, y: 0, w: 60, h: 20 }), { ...rect, x: 0, y: 0, w: 60, h: 20 });
+  // one of several: moved and scaled with the box of all
+  const both = shapeListBounds([rect, arrow]);
+  assert.deepEqual(both, { x: 0, y: 0, w: 100, h: 60 });
+  assert.deepEqual(shapeFit(arrow, both, { x: 0, y: 0, w: 50, h: 120 }), { ...arrow, x2: 50 });
+  assert.deepEqual(shapeFit(rect, both, { x: 0, y: 0, w: 50, h: 120 }), { ...rect, x: 5, y: 40, w: 15, h: 80 });
+  const pen = { id: 'p', kind: 'pen', pointList: [[0, 0], [10, 10]], color: '#000', width: 5, isSmooth: true };
+  assert.deepEqual(shapeFit(pen, { x: 0, y: 0, w: 10, h: 10 }, { x: 0, y: 0, w: 20, h: 5 }).pointList, [[0, 0], [20, 5]]);
+  assert.equal(shapeFit(pen, { x: 0, y: 0, w: 10, h: 10 }, { x: 0, y: 0, w: 20, h: 5 }).width, 5);
+});
+
+test('a text box made narrower breaks its lines; made larger in scale, its letters grow', () => {
+  const words = { id: 't', kind: 'text', x: 0, y: 0, text: 'one two three four', color: '#000', size: 10 };
+  // estimated without a page: 5.6 a letter, 10 a wide character
+  assert.deepEqual(textLineListOf(words), ['one two three four']);
+  const narrow = shapeFit(words, shapeBounds(words), { x: 0, y: 0, w: 60, h: 12.5 });
+  assert.equal(narrow.size, 10);
+  assert.equal(narrow.w, 60);
+  assert.deepEqual(textLineListOf(narrow), ['one two', 'three four']);
+  assert.equal(shapeBounds(narrow).h, 25);
+  assert.ok(shapeSvg(narrow).includes('>three four</tspan>'));
+  // a word wider than the line stands whole on its own line, its box as wide; wide characters break anywhere
+  assert.deepEqual(textLineListOf({ ...words, text: 'ab abcdefghijkl cd', w: 30 }), ['ab', 'abcdefghijkl', 'cd']);
+  assert.ok(Math.abs(shapeBounds({ ...words, text: 'ab abcdefghijkl cd', w: 30 }).w - 12 * 5.6) < 0.01);
+  assert.deepEqual(textLineListOf({ ...words, text: '見てください', w: 30 }), ['見てく', 'ださい']);
+  // the lines a person broke stay broken
+  assert.deepEqual(textLineListOf({ ...words, text: 'one\ntwo three', w: 200 }), ['one', 'two three']);
+  // scale: the letters twice as large with the box, a width it had too
+  const larger = shapeFit({ ...words, w: 60 }, { x: 0, y: 0, w: 60, h: 25 }, { x: 0, y: 0, w: 120, h: 50 }, { textResize: 'scale', scale: 2 });
+  assert.deepEqual([larger.size, larger.w], [20, 120]);
+  assert.deepEqual(textLineListOf(larger), ['one two', 'three four']);
 });

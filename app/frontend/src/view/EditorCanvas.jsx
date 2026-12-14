@@ -11,7 +11,11 @@
 //               whole; a circle of the eraser's size follows the pointer
 //
 // Shapes selected: a press on a shape selects it alone, Ctrl or Shift + a press adds it or takes it
-// out, a drag on one of them moves them all. In everyday editing (edit.mode, the default) a press on a
+// out, a drag on one of them moves them all. Handles stand on the box of what is selected: dragged,
+// the shapes are made larger or smaller with it (Shift on a corner: its proportions kept), their lines
+// as thick as they were; a line alone has a handle at each end. A text alone follows edit.textResize:
+// its lines broken at the width of its box (handles on its sides), or its letters scaled with the box
+// (handles on its corners). A double click on a text types it again. In everyday editing (edit.mode, the default) a press on a
 // shape selects it whatever tool is in hand, but the eraser; a tool draws where nothing is drawn. In
 // precise editing a tool draws wherever it is pressed, and Select alone selects.
 //
@@ -24,13 +28,55 @@ import { observer } from 'mobx-react-lite';
 import { toJS } from 'mobx';
 import Box from '@mui/material/Box';
 import { eraseStep } from '../draw/erase.js';
-import { rectNormal, shapeBody, shapeBounds, shapeIdNew as idNew, shapeIsWorth, shapeMove, textEdgeOf, textFontOf, textLangOf, TEXT_LINE } from '../draw/shape.js';
+import { rectNormal, shapeBody, shapeBounds, shapeFit, shapeIdNew as idNew, shapeIsWorth, shapeListBounds, shapeMove, textEdgeOf, textFontOf, textLangOf, textLineListOf, textMeasureSet, TEXT_LINE } from '../draw/shape.js';
 import { language, t } from '../i18n.js';
 import { annotationSet, captureUrl, store, zoomOf, zoomStep } from '../store.js';
 
 const HANDLE_LIST = [['nw', 0, 0], ['n', 0.5, 0], ['ne', 1, 0], ['e', 1, 0.5], ['se', 1, 1], ['s', 0.5, 1], ['sw', 0, 1], ['w', 0, 0.5]];
 const CURSOR_BY_HANDLE = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+// the smallest a box of shapes is made by its handles, in pixels of the image
+const BOX_LEAST = 4;
+
+// a text is measured as the page draws it (where its lines break, the box around it)
+const measureContext = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+if (measureContext) {
+  textMeasureSet((line, size, font, weight) => {
+    measureContext.font = `${weight} ${size}px ${font}`;
+    return measureContext.measureText(line).width;
+  });
+}
+
+// how many lines a text typed again shows, its lines broken at its width
+const textRowCount = (typing) => textLineListOf({ kind: 'text', ...typing }).length;
+
+// The box of shapes dragged by a handle: its sides where the pointer takes them, never smaller than
+// BOX_LEAST nor turned over; isRatio: its proportions kept (by the way the pointer went farther). Answers
+// { to, scale }: scale, how much larger it is (for letters scaled)
+function boxResize(box, handle, dx, dy, isRatio) {
+  let { x, y, w, h } = box;
+  if (handle.includes('w')) { x += dx; w -= dx; }
+  if (handle.includes('e')) w += dx;
+  if (handle.includes('n')) { y += dy; h -= dy; }
+  if (handle.includes('s')) h += dy;
+  w = Math.max(BOX_LEAST, w);
+  h = Math.max(BOX_LEAST, h);
+  const isSide = handle.length === 1;
+  let scale = isSide ? (handle === 'e' || handle === 'w' ? w / (box.w || 1) : h / (box.h || 1)) : Math.abs(dx) * box.h >= Math.abs(dy) * box.w ? w / (box.w || 1) : h / (box.h || 1);
+  if (isRatio && box.w > 0 && box.h > 0) {
+    scale = Math.max(scale, BOX_LEAST / Math.min(box.w, box.h));
+    w = box.w * scale;
+    h = box.h * scale;
+  }
+  if (handle.includes('w')) x = box.x + box.w - w;
+  if (handle.includes('n')) y = box.y + box.h - h;
+  if (isRatio && isSide) {
+    // a side dragged keeping proportions: the other way grows about the middle
+    if (handle === 'e' || handle === 'w') y = box.y + (box.h - h) / 2;
+    else x = box.x + (box.w - w) / 2;
+  }
+  return { to: { x, y, w, h }, scale };
+}
 
 // a shape as it is drawn: the same shape (a shape is replaced, never changed in place) is not drawn again
 const ShapeNode = memo(function ShapeNode({ shape, isHitShown }) {
@@ -129,9 +175,30 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
   const typingKeep = () => {
     if (!typing) return;
     const text = typing.text.replace(/\s+$/, '');
-    const shape = { id: idNew(), kind: 'text', x: typing.x, y: typing.y, text, color: store.style.color, size: store.style.size, textStyle: store.style.textStyle, lang: textLangOf(text, language.id) };
     typingSet(null);
+    // a text typed again: changed where it stands, removed when it is emptied
+    if (typing.id) {
+      const list = toJS(shapeList);
+      const old = list.find((shape) => shape.id === typing.id);
+      if (!old || old.text === text) return;
+      const changed = { ...old, text, lang: textLangOf(text, language.id) };
+      annotationSet(capture, shapeIsWorth(changed) ? list.map((shape) => (shape.id === typing.id ? changed : shape)) : list.filter((shape) => shape.id !== typing.id));
+      return;
+    }
+    const shape = { id: idNew(), kind: 'text', x: typing.x, y: typing.y, text, color: store.style.color, size: store.style.size, textStyle: store.style.textStyle, lang: textLangOf(text, language.id) };
     if (shapeIsWorth(shape)) annotationSet(capture, [...toJS(shapeList), shape]);
+  };
+  // a double click on a text: typed again where it stands, in its own style
+  const textRetype = (event) => {
+    if (!isShapePicked || typing) return;
+    // what is under the pointer (the click itself goes to the canvas, which held the pointer)
+    const idList = document.elementsFromPoint(event.clientX, event.clientY).map((element) => element.closest?.('[data-shape-id]')?.getAttribute('data-shape-id')).filter(Boolean);
+    const shape = shapeList.find((one) => idList.includes(one.id) && one.kind === 'text');
+    if (!shape) return;
+    drag.current = null;
+    previewSet(null);
+    store.shapeIdSelectedList = [];
+    typingSet({ id: shape.id, x: shape.x, y: shape.y, text: shape.text, w: shape.w, size: shape.size, color: shape.color, textStyle: shape.textStyle ?? 'outline', lang: shape.lang });
   };
 
   const pointerDown = (event) => {
@@ -146,6 +213,15 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
       drag.current = { kind: 'erase', last: place, base: list, list, isWholePassed: false };
       ringShow(place);
       eraseTo(drag.current, place);
+      return;
+    }
+    // a handle of the shapes selected: they are made larger or smaller (a line: one end moved)
+    const shapeHandle = event.target.closest?.('[data-shape-handle]')?.getAttribute('data-shape-handle');
+    if (shapeHandle && store.shapeIdSelectedList.length) {
+      const base = toJS(shapeList);
+      const idSet = new Set(store.shapeIdSelectedList);
+      const chosen = base.filter((shape) => idSet.has(shape.id));
+      drag.current = { kind: 'shape-resize', handle: shapeHandle, start: point, box: shapeListBounds(chosen), base, list: base, idSet, single: chosen.length === 1 ? chosen[0] : null, isMoved: false };
       return;
     }
     const handle = event.target.closest?.('[data-handle]')?.getAttribute('data-handle');
@@ -249,6 +325,27 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
       if (now.handle.includes('n')) { y += dy; h -= dy; }
       if (now.handle.includes('s')) h += dy;
       selectionSet({ x, y, w, h });
+    } else if (now.kind === 'shape-resize' && (dx || dy || now.isMoved)) {
+      now.isMoved = true;
+      if (now.handle === 'p1' || now.handle === 'p2') {
+        // an end of a line: Shift keeps it level, upright or at 45° from the other end
+        const line = now.single;
+        const [ex, ey, ox, oy] = now.handle === 'p1' ? [line.x1, line.y1, line.x2, line.y2] : [line.x2, line.y2, line.x1, line.y1];
+        let [x, y] = [ex + dx, ey + dy];
+        if (event.shiftKey) {
+          const angle = Math.round(Math.atan2(y - oy, x - ox) / (Math.PI / 4)) * (Math.PI / 4);
+          const length = Math.hypot(x - ox, y - oy);
+          [x, y] = [Math.round(ox + Math.cos(angle) * length), Math.round(oy + Math.sin(angle) * length)];
+        }
+        const moved = now.handle === 'p1' ? { ...line, x1: x, y1: y } : { ...line, x2: x, y2: y };
+        now.list = now.base.map((shape) => (shape.id === line.id ? moved : shape));
+      } else {
+        const textResize = store.valueOf('edit.textResize') === 'scale' ? 'scale' : 'wrap';
+        const isTextAlone = now.single?.kind === 'text';
+        const { to, scale } = boxResize(now.box, now.handle, dx, dy, (isTextAlone && textResize === 'scale') || (event.shiftKey && now.handle.length === 2));
+        now.list = now.base.map((shape) => (now.idSet.has(shape.id) ? shapeFit(shape, now.box, to, { textResize, scale }) : shape));
+      }
+      previewSet(now.list);
     } else if (now.kind === 'shape' && (dx || dy || now.isMoved)) {
       // the shapes selected follow the pointer; the others stay the same objects, not drawn again
       now.isMoved = true;
@@ -276,6 +373,9 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
       const shape = draft;
       draftSet(null);
       if (shape && shapeIsWorth(shape)) annotationSet(capture, [...toJS(shapeList), shape.kind === 'pen' || shape.kind === 'line' || shape.kind === 'arrow' ? shape : { ...shape, ...rectNormal(shape) }]);
+    } else if (now.kind === 'shape-resize') {
+      if (now.isMoved) annotationSet(capture, now.list);
+      previewSet(null);
     } else if (now.kind === 'shape') {
       if (now.isMoved) annotationSet(capture, now.list);
       // a press without a drag on one of many selected selects it alone
@@ -288,22 +388,39 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
   };
 
   // the shapes as they are seen: where a drag has them, with the one being drawn
-  const drawnList = preview ?? (draft ? [...shapeList, draft] : shapeList);
+  const drawnList = (preview ?? (draft ? [...shapeList, draft] : shapeList)).filter((shape) => shape.id !== typing?.id);
   const selectionRect = selection ? rectNormal(selection) : null;
   const selectedIdSet = new Set(store.shapeIdSelectedList);
   const selectedBoxList = selectedIdSet.size ? drawnList.filter((shape) => selectedIdSet.has(shape.id)).map((shape) => ({ id: shape.id, ...shapeBounds(shape) })) : [];
   // a size of the page said in the pixels of the image: lines and handles keep their size at any zoom
   const px = (value) => value / scale;
+  // the handles of what is selected: on the box of the shapes (a frame of their own when they are many),
+  // at the ends of a line alone, on the sides or the corners of a text alone
+  const selectedList = selectedIdSet.size ? drawnList.filter((shape) => selectedIdSet.has(shape.id)) : [];
+  const single = selectedList.length === 1 ? selectedList[0] : null;
+  const isHandleShown = selectedList.length > 0 && isShapePicked && !typing && !draft && tool !== 'erase';
+  const isLineAlone = single?.kind === 'line' || single?.kind === 'arrow';
+  const shapeBox = isHandleShown && !isLineAlone ? shapeListBounds(selectedList) : null;
+  const textResize = store.valueOf('edit.textResize') === 'scale' ? 'scale' : 'wrap';
+  const shapeHandleList = !shapeBox ? []
+    : single?.kind === 'text' ? HANDLE_LIST.filter(([name]) => (textResize === 'wrap' ? name === 'e' || name === 'w' : name.length === 2))
+      : HANDLE_LIST;
+  const handleDot = (key, name, cx, cy, cursor, title) => (
+    <circle key={key} data-shape-handle={name} cx={cx} cy={cy} r={px(4.5)} fill="#ffffff" stroke="#2b7fff" strokeWidth={px(1.5)} style={{ cursor }}>
+      {title ? <title>{title}</title> : null}
+    </circle>
+  );
   const isErase = tool === 'erase';
   // an eraser too small to be seen as a circle keeps the cross of the pointer
   const cursor = tool === 'select' ? 'default' : tool === 'text' ? 'text' : isErase && store.style.eraser * scale >= 10 ? 'none' : 'crosshair';
   // the text typed, drawn as it will be: its style, the fonts of its language
   const typingStyle = (() => {
     if (!typing) return null;
-    const { size, textStyle, color } = store.style;
+    // a text typed again keeps its own style; a new one takes the style chosen
+    const { size, textStyle, color } = typing.id ? typing : store.style;
     const isPlain = textStyle === 'plain';
     return {
-      font: `${isPlain ? 600 : 700} ${size * scale}px/${TEXT_LINE} ${textFontOf(textLangOf(typing.text, language.id))}`, color,
+      font: `${isPlain ? 600 : 700} ${size * scale}px/${TEXT_LINE} ${textFontOf(typing.lang ?? textLangOf(typing.text, language.id))}`, color,
       ...(isPlain ? {} : { WebkitTextStroke: `${textEdgeOf(size) * scale}px #ffffff`, paintOrder: 'stroke fill', textShadow: `${size * 0.04 * scale}px ${size * 0.08 * scale}px ${size * 0.14 * scale}px rgba(0,0,0,0.45)` }),
     };
   })();
@@ -315,7 +432,7 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
           style={{ display: 'block', width: '100%', height: '100%', imageRendering: zoom >= 2 ? 'pixelated' : 'auto', userSelect: 'none' }} />
         <svg ref={svg} data-editor-canvas="" viewBox={`0 0 ${capture.width} ${capture.height}`} preserveAspectRatio="none"
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', cursor }}
-          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onPointerLeave={() => { if (!drag.current) ringShow(null); }}
+          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onPointerLeave={() => { if (!drag.current) ringShow(null); }} onDoubleClick={textRetype}
           onContextMenu={(event) => { event.preventDefault(); if (!drag.current) onMenu?.({ x: event.clientX, y: event.clientY }); }}>
           <g style={{ cursor: isShapePicked ? 'move' : undefined }}>
             {drawnList.map((shape) => <ShapeNode key={shape.id} shape={shape} isHitShown={isShapePicked} />)}
@@ -323,6 +440,15 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
           {selectedBoxList.map((box) => (
             <rect key={box.id} data-selected-frame={box.id} x={box.x - px(4)} y={box.y - px(4)} width={box.w + px(8)} height={box.h + px(8)} fill="none" stroke="#2b7fff" strokeWidth={px(1)} strokeDasharray={`${px(4)} ${px(3)}`} pointerEvents="none" />
           ))}
+          {shapeBox && selectedList.length > 1 ? (
+            <rect data-selected-box="" x={shapeBox.x - px(7)} y={shapeBox.y - px(7)} width={shapeBox.w + px(14)} height={shapeBox.h + px(14)} fill="none" stroke="#2b7fff" strokeWidth={px(1)} pointerEvents="none" />
+          ) : null}
+          {shapeBox ? shapeHandleList.map(([name, fx, fy]) => {
+            const margin = selectedList.length > 1 ? px(7) : px(4);
+            const title = single?.kind === 'text' ? (textResize === 'wrap' ? t('Drag: where its lines break') : t('Drag: the size of its letters')) : '';
+            return handleDot(name, name, shapeBox.x - margin + (shapeBox.w + 2 * margin) * fx, shapeBox.y - margin + (shapeBox.h + 2 * margin) * fy, CURSOR_BY_HANDLE[name], title);
+          }) : null}
+          {isHandleShown && isLineAlone ? [handleDot('p1', 'p1', single.x1, single.y1, 'move'), handleDot('p2', 'p2', single.x2, single.y2, 'move')] : null}
           {selectionRect ? (
             <g>
               {/* what is outside the rectangle is dimmed: what would be kept by a cut is what is bright */}
@@ -343,7 +469,7 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
           ) : null}
         </svg>
         {typing ? (
-          <textarea autoFocus value={typing.text} rows={Math.max(1, typing.text.split('\n').length)} spellCheck={false}
+          <textarea autoFocus value={typing.text} rows={Math.max(1, typing.id ? textRowCount(typing) : typing.text.split('\n').length)} spellCheck={false}
             onChange={(event) => typingSet({ ...typing, text: event.target.value })}
             onBlur={typingKeep}
             onKeyDown={(event) => {
@@ -352,7 +478,10 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); typingKeep(); }
             }}
             style={{
-              position: 'absolute', left: typing.x * scale - 3, top: typing.y * scale - 2, minWidth: 80, width: `${Math.max(4, ...typing.text.split('\n').map((line) => line.length + 2))}em`, maxWidth: shown.width - typing.x * scale,
+              position: 'absolute', left: typing.x * scale - 3, top: typing.y * scale - 2, minWidth: 80,
+              // a text with a width of its own is typed at that width, its lines broken as they will be
+              ...(typing.w > 0 ? { width: typing.w * scale + 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } : { width: `${Math.max(4, ...typing.text.split('\n').map((line) => line.length + 2))}em` }),
+              maxWidth: shown.width - typing.x * scale,
               padding: '1px 2px', margin: 0, border: '1px dashed #2b7fff', outline: 'none', background: 'transparent', resize: 'none', overflow: 'hidden', caretColor: '#2b7fff',
               ...typingStyle,
             }} />

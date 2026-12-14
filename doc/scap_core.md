@@ -63,17 +63,17 @@ trashList:                       # the captures released while no file held them
 rectLast: { x, y, width, height }   # the rectangle captured last ("capture the last rectangle again")
 ```
 
-**A tab closed is not removed.** Its id moves from `tabList` to the head of `closedList`; *Reopen the closed tab* (`tab/restore`, `ctrl+shift+t` by default, any key a person binds) puts the newest back where it stood and shows it, again and again down the list; a closed tab is also reopened by name from the menu *Tab*. What falls off the end of the list (`tab.closedKeepCount`, 30) is released. The session is kept, so the tabs, what can be reopened and the trash are there when the app is opened again.
+**A tab closed is not removed.** Its id moves from `tabList` to the head of `closedList`; *Reopen the closed tab* (`tab/restore`, `ctrl+shift+t` by default, any key a person binds) puts the newest back where it stood and shows it, again and again down the list; a closed tab is also reopened by name from the menu *Tab*. What falls off the end of the list (`tab.closedKeepCount`, 30) is released. The session is kept, so the tabs, what can be reopened and the trashbin are there when the app is opened again.
 
 <a id="release-and-the-trash"></a>**Close or release.** *Close the tab* keeps the capture among the closed tabs, to be reopened. *Release the tab* (`tab/release`, `ctrl+shift+w`; also a closed tab falling off the closed tabs) lets go of it:
 
 | the capture released | becomes |
 | --- | --- |
 | a picture saved, its file there, unchanged since | removed for good, with its items: the file holds it |
-| a picture never saved, changed since it was saved, or whose file was deleted or is gone | **into the trash** (`trashList`): kept `trash.keepDays` days (30), then removed for good |
+| a picture never saved, changed since it was saved, or whose file was deleted or is gone | **into the trashbin** (`trashList`): kept `trash.keepDays` days (30), then removed for good |
 | a recording | removed for good: the app keeps nothing of it but its file |
 
-The trash (*Tab › Trash…*) lists what it holds with its picture, when it was released and how long it still waits; a capture is restored as a tab, deleted for good, or the trash emptied at once. What waited longer than `trash.keepDays` is removed when the app starts and whenever a capture is released.
+The trashbin (*Trashbin* of the toolbar, its count of what waits on its icon; *Tab › Trashbin…*) lists what it holds with its picture, when it was released and how long it still waits; a capture is restored as a tab, deleted for good, or the trashbin emptied at once. What waited longer than `trash.keepDays` is removed when the app starts and whenever a capture is released.
 
 ## Where it is kept
 
@@ -94,23 +94,27 @@ The trash (*Tab › Trash…*) lists what it holds with its picture, when it was
 - The type refuses items coming in from a doc page (`isIncomingRefused`): the app is where they change.
 - A recording's video and a saved picture are files of the **save folder** (`save.dir`; empty: the Downloads folder of the account, where a person looks for what a program gave them), outside the workspace: they are what a person takes away.
 
-## The file name format
+<a id="the-file-name-format"></a>
 
-The name a capture is saved under is a text of tokens, read **at the time the capture was taken**, in the zone a person chose (`core/src/name_format.rs`):
+## The file name pattern
 
-| token | gives | | token | gives |
-| --- | --- | --- | --- | --- |
-| `YYYY` | year | | `ff` | hundredths of a second |
-| `YY` | year, 2 digits | | `fff` | milliseconds |
-| `mm` | month | | `ZZ` | the zone: `+09` (`+0530` where it has minutes) |
-| `dd` | day | | `ZZZZ` | the zone: `+0900` |
-| `HH` | hour, 00 to 23 | | `{n}`, `{n:4}` | the number of the capture (at least 4 digits) |
-| `MM` | minute | | `{w}`, `{h}` | its width and height in pixels |
-| `SS` | second | | `{mode}` | region, screen, window, record |
+The name a capture is saved under is a text with values in `${…}`, read **at the time the capture was taken**, in the zone a person chose (`core/src/name_format.rs`: the values of a capture; the time, its tokens and the zone are rust-common's `common-time-pattern`):
 
-`YYYYmmdd_HHMMSSffZZ` (the default) gives `20261212_02252200+09`, the form of react-doc's own time texts. Anything else stands as it is written. **Letters that form a token are read as one wherever they stand**: a word that should stand as it is goes in `[ ]` (`[off]_YYYYmmdd`). What a file name cannot hold (`\ / : * ? " < > |`) becomes `_`. A name taken in the save folder gets `_2`, `_3`.
+| value | gives |
+| --- | --- |
+| `${date:YYYYMMDD_HHmmss}` | the time, written by the tokens of moment.js and dayjs: `YYYY` `YY` year, `MM` `M` month, `DD` `D` day, `HH` `H` hour (00 to 23), `hh` `h` hour (01 to 12), `A` `a` AM/PM, `mm` `m` minute, `ss` `s` second, `SSS` milliseconds, `SS` hundredths, `S` tenths, `Z` the zone as `+09:00`, `ZZ` as `+0900`; `[text]` stands as it is (a word holding letters of a token: `[at]`) |
+| `${date}` | `${date:YYYYMMDD_HHmmss}` |
+| `${zone}` | the zone, short: `+09` (`+0530` where it has minutes) |
+| `${n}`, `${n:4}` | the number of the capture (at least 4 digits) |
+| `${width}`, `${height}` | its size in pixels |
+| `${mode}` | region, screen, window, record, file, paste |
+| `$$` | a `$` |
 
-The zone (`save.zone`): `local` (the zone of the machine, as it is at that time), `UTC`, a distance from UTC (`+09:00`), or a zone by its name (`Asia/Tokyo`: its distance as it is at that time, summer time included). The settings show what a format gives now, with what was read as a token marked.
+`${date:YYYYMMDD_HHmmssSS}${zone}` (the default) gives `20261212_02252200+09`, the form of react-doc's own time texts. **Everything outside `${…}` stands as it is written.** What a file name cannot hold (`\ / : * ? " < > |`) becomes `_`. A name taken in the save folder gets `_2`, `_3`.
+
+The zone (`save.zone`): `local` (the zone of the machine, as it is at that time), `UTC`, a distance from UTC (`+09:00`), or a zone by its name (`Asia/Tokyo`: its distance as it is at that time, summer time included). The settings show what a pattern gives now, each value marked, and the values and tokens to put in by a click.
+
+**The first versions wrote a format of bare tokens** (`YYYYmmdd_HHMMSSffZZ`, `{n}`, `[text]`): such a format kept by a person is written once in this syntax when the app opens (`format_upgrade`: the tokens side by side become one `${date:…}`, `ZZ` becomes `${zone}`; the same name either way), and so is one in a file of settings being imported.
 
 ## The config
 
@@ -118,20 +122,45 @@ The settings are **semantic config** of the app: keys declared by the app (`core
 
 | group | keys |
 | --- | --- |
-| save | `save.dir`, `save.nameFormat`, `save.zone`, `save.format` (png, jpg), `save.jpgQuality`, `save.isAskEachTime` |
+| save | `save.dir`, `save.nameFormat` (the file name pattern), `save.zone`, `save.format` (png, jpg), `save.jpgQuality`, `save.isEditKept` (off: [a drawing kept in its file](#a-drawing-kept-in-its-file)), `save.isAskEachTime` |
 | capture | `capture.isPointerIncluded`, `capture.isWindowHidden`, `capture.isWindowShown`, `capture.isCopied`, `capture.isSavedAtOnce` |
 | record | `record.format` (mp4, gif), `record.fps`, `record.startMode` (`instant`: recorded as soon as the rectangle is chosen; `ready`: the rectangle stays to be moved and resized, recorded on *Start*), `record.keyFrameSeconds` (1: a key frame of an mp4 each second, where a lossless cut may be made), `record.isPointerIncluded` |
-| edit | `edit.mode`: `everyday` (the default: a press on a shape selects it whatever tool is in hand) or `precise` (a tool draws wherever it is pressed, Select alone selects) |
+| edit | `edit.mode`: `everyday` (the default: a press on a shape selects it whatever tool is in hand) or `precise` (a tool draws wherever it is pressed, Select alone selects); `edit.textResize`: how a text follows its box resized, `wrap` (the default: its letters keep their size, the width breaks its lines) or `scale` (its letters grow and shrink with the box) |
 | tab | `tab.closedKeepCount`, `trash.keepDays` |
 | window | `window.isCloseToTray`, `app.language` (`auto`: the system's; `en`, `zh`, `ja`; also chosen by the language button of the menu bar) |
 
-A value typed is checked as it will be read before it is written (a format that does not parse, a zone that is none are refused, and nothing is written).
+A value typed is checked as it will be read before it is written (a pattern that does not parse, a zone that is none are refused, and nothing is written).
+
+<a id="a-drawing-kept-in-its-file"></a>
+
+## A drawing kept in its file
+
+A PNG saved can keep its drawing (`save.isEditKept`, *File › Keep the drawing editable in saved PNGs*; off by default): **opened again, here or on another machine, by an app that has forgotten the capture, its shapes are edited again**, moved, changed, removed. Done as Excalidraw keeps its scene in a PNG and draw.io its diagram, there being no standard for an editable picture: a text chunk of the PNG (`iTXt`, compressed) named `application/vnd.screen-capture.edit+json`, which every reader of PNG skips and `exiftool` lists (`core/src/edit_file.rs`; the chunk put in and read back by rust-common's `common-png-text`). It holds a JSON document:
+
+```yaml
+format: screen-capture.edit
+formatVersion: 1
+id, name, time, mode, width, height      # the capture it was saved from
+annotationList: [...]                    # the shapes, as the capture keeps them
+image: { type: image/png, data: … }      # the picture under them (base64): the shapes are drawn into the pixels of the file
+pictureHash: sha256:…                    # of the pixels saved (RGB)
+```
+
+- **The file then holds the picture as it was before the shapes: what a shape covers can be read from it.** So it is chosen, and the setting says so; a picture whose covered parts must not be seen is saved without it. The file grows by about the size of the picture.
+- Only shapes are kept: a picture saved with no shape is its own file. A JPEG keeps nothing (its pixels are not those saved, and its segments are small): a drawing to keep is saved as PNG.
+- **Opened** (*File › Open*, a file dropped on the window), a PNG holding a drawing whose pixels are still those it was saved with (`pictureHash`) becomes a capture of the picture under the shapes, its shapes over it, bound to the file and not changed since (no ◆). **Changed since by another program** (its pixels), it opens as a plain picture and says so: the drawing would no longer match it.
+
+<a id="a-file-opened"></a>
+
+## A file opened
+
+*File › Open* and a file dropped on the editor's window (any number at once) do the same (`capture/open`): **a file a tab already holds** (saved to it, or opened from it) **shows that tab**, and a closed tab holding it is reopened; **a file that is no picture the app opens (PNG, JPEG, BMP), or is broken, makes no tab** and is said; a PNG keeping a drawing opens as it ([above](#a-drawing-kept-in-its-file)); anything else is a new tab bound to the file.
 
 <a id="the-data-folder"></a>
 
 ## The data folder
 
-What the app keeps is the folder `workspace/` of its data folder; nothing else of that folder is the app's (`core/src/data_dir.rs`). The data folder is, in order:
+What the app keeps is the folder `workspace/` of its data folder; nothing else of that folder is the app's (`core/src/data_dir.rs` over rust-common's `common-data-folder`). The data folder is, in order:
 
 1. `SCAP_DATA_DIR` (a test instance, a second workspace): fixed, not changed from the app;
 2. where `data-location.yaml` of the default folder says (`path:`, written when a person moves the data);

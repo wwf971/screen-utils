@@ -44,6 +44,7 @@ capture/state/set { id, imageVersion?, annotationList? }     (undo, redo, a shap
 capture/file/delete { id }      tab/release { id | idList }   trash/restore { id }   trash/delete { id | idList }   trash/clear
 config/export/plan   config/export { path? }   config/import/read { path }   config/import { path, mode }
 data/inspect { path }           record/move { x, y }
+capture/open { path }  (a tab holding it shown, a closed one reopened; no picture or broken: refused; a drawing kept in it restored: scap_core.md#a-file-opened)
 capture/forget { id }           capture/video/info { id }   capture/videoEdit/set { id, edit }   capture/video/apply { id, mode, path? }
 capture/save/plan { id, format? }                 capture/save { id, path?, format? } (+ bytes)
 capture/name/set { id, name }                    capture/file/delete { id }   (its saved file; the capture stays)

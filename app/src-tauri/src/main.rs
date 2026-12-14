@@ -1109,6 +1109,18 @@ fn main() {
             if window.label() != MAIN {
                 return;
             }
+            // files dragged over the editor and let go there: the page opens each as a tab (capture/open),
+            // as File › Open does, and marks the editor while they are over it
+            if let WindowEvent::DragDrop(drop) = event {
+                let payload = match drop {
+                    tauri::DragDropEvent::Enter { paths, .. } => json!({ "state": "over", "count": paths.len() }),
+                    tauri::DragDropEvent::Over { .. } => return,
+                    tauri::DragDropEvent::Drop { paths, .. } => json!({ "state": "drop", "pathList": paths.iter().map(|path| path.to_string_lossy().to_string()).collect::<Vec<String>>() }),
+                    _ => json!({ "state": "leave" }),
+                };
+                let _ = window.app_handle().emit_to(MAIN, "scap:drop", payload);
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let shell = shell_of(window.app_handle());
                 // closed, the app stays in the tray: its keys go on answering

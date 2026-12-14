@@ -48,6 +48,12 @@
 - The precise cut of an mp4 needs Media Foundation: off Windows (the stand-in, development) only the lossless cut is made. ffmpeg is not carried (some 80 MB, and its own licence): what it would add (any format, frames along the timeline as pictures) is not built.
 - No pictures of the frames along the timeline; one range kept, not several segments of a video joined.
 
+## Files
+
+- A drawing is kept in a PNG alone: a JPEG saved keeps none (its pixels are not those saved, and its segments are small), and opens as a plain picture.
+- What is dropped on the window opens if it is a picture (PNG, JPEG, BMP): a video dropped is refused, not opened as a recording to trim.
+- A shape is not rotated; a text is not given a height of its own (its box is as tall as its lines).
+
 ## Keys
 
 - PrintScreen cannot be bound: the grammar of react-doc's keyboard maps has no name for it, and a browser hears it on release alone.
