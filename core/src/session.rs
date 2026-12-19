@@ -122,7 +122,10 @@ impl Capture {
     pub fn view(&self) -> Value {
         let mut view = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
         view["isDirty"] = json!(self.is_dirty());
-        view["isFileFound"] = json!(self.is_file_found());
+        // its file, read once: there or not, and its size
+        let meta = self.saved.as_ref().and_then(|saved| std::fs::metadata(&saved.path).ok()).filter(|meta| meta.is_file());
+        view["isFileFound"] = json!(meta.is_some());
+        view["fileSize"] = json!(meta.map(|meta| meta.len()));
         view
     }
 }
@@ -171,6 +174,10 @@ pub struct SessionData {
     pub rect_last: Option<Value>,
     /// the captures released that no file held, the newest first
     pub trash_list: Vec<Trashed>,
+    /// the folders captures were sent to lately, the newest first (folder.rs)
+    pub folder_recent_list: Vec<String>,
+    /// where File Search was seen running (its discovery file), to start it from here
+    pub file_search_exe: String,
 }
 
 pub struct Session {

@@ -13,13 +13,21 @@
 //! session/get
 //! capture/take { mode: region | screen | window | repeat, rect?, screenId? }
 //! capture/open { path }          capture/add { mode, name? } + bytes (an image pasted or dropped)
-//! frozen/take                    frozen/crop { token, screenId, rect }      frozen/drop { token }
+//! frozen/take                    frozen/crop { token, rect, screenId? }     frozen/drop { token }
+//!                                (rect: of the desktop, across screens; with screenId, of that screen)
 //! capture/crop { id, rect, annotationList? }        capture/resize { id, width, height, annotationList? }
 //! capture/image/set { id, annotationList? } + bytes   (what is drawn made part of the image)
 //! capture/state/set { id, imageVersion?, annotationList? }     (undo, redo, a shape drawn)
 //! capture/save/plan { id, format? }                 capture/save { id, path?, format? } (+ bytes)
 //! capture/name/set { id, name }                    capture/file/delete { id }   (its saved file; the capture stays)
 //! capture/forget { id }          (a picture forgets its file, the file left as it is; a recording leaves the app)
+//! capture/blank { width, height, color, grid?: none | dots | lines, gridSize? }   (a whiteboard: a picture of one color)
+//! image/encode { format: png, colorCount? } + bytes   (a PNG of the picture handed in, of fewer colors: base64)
+//! capture/compress/apply { id, mode: replace | new, format: jpg | webp | png, path?, suffix? } + bytes (the file as it is written)
+//! capture/send/plan { idList, folder, mode: move | copy }   (what sending to a folder would do; files of the same name there)
+//! capture/send { id, folder, mode, onClash?: replace | both | skip } (+ bytes: the picture as it is seen)
+//! folder/list { path }   folder/make { parent, name }   folder/places   folder/search { text, limit? }   (a folder found through File Search)
+//! fileSearch/state       fileSearch/start
 //! capture/video/info { id }      capture/videoEdit/set { id, edit }   capture/video/apply { id, mode: replace | new, path? }
 //! tab/activate { id }   tab/move { id, index }   tab/close { id | idList }   tab/closeOthers { id }
 //! tab/closeAll          tab/restore { id? }      closed/clear
@@ -31,7 +39,7 @@
 //!
 //! What changes the tabs answers `{ id?, session }`: the session as it is after it. A file of the
 //! core is read by its place (`file_get`): `capture/{id}/{version}`, `frozen/{token}/{screenId}.bmp`,
-//! `record/{id}`.
+//! `record/{id}`, `send/{token}/{index}` (a picture of the same name in a folder sent to, to compare).
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -73,6 +81,8 @@ struct Inner {
     session: Session,
     frozen: Option<Frozen>,
     recording: Option<Recording>,
+    /// the pictures of the same name a plan of sending found, shown beside the captures: `(token, paths)`
+    send_preview: Option<(String, Vec<PathBuf>)>,
 }
 
 pub struct Api {
@@ -142,6 +152,7 @@ fn content_type_of(ext: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "bmp" => "image/bmp",
         "gif" => "image/gif",
+        "webp" => "image/webp",
         "mp4" => "video/mp4",
         _ => "application/octet-stream",
     }
@@ -154,6 +165,11 @@ fn path_same(one: &str, other: &str) -> bool {
         return a == b;
     }
     if cfg!(windows) { one.replace('/', "\\").eq_ignore_ascii_case(&other.replace('/', "\\")) } else { one == other }
+}
+
+/// when a file was changed last, in ms since 1970
+fn mtime_ms_of(meta: &std::fs::Metadata) -> Option<i64> {
+    meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|since| since.as_millis() as i64)
 }
 
 fn ext_of(path: &str) -> String {
@@ -211,12 +227,14 @@ fn binding_word(api: Option<&str>) -> Value {
     }
 }
 
-/// png | jpg, by what is said: `jpeg` is `jpg`
+/// png | jpg | webp, by what is said: `jpeg` is `jpg`. A WebP is written by the core with nothing lost
+/// (a smaller one, with loss, comes from the page: the compress mode)
 fn image_format_of(text: &str) -> Result<&'static str> {
     match text.to_lowercase().as_str() {
         "png" => Ok("png"),
         "jpg" | "jpeg" => Ok("jpg"),
-        other => Err(invalid(format!("an image is saved as png or jpg, not \"{other}\""))),
+        "webp" => Ok("webp"),
+        other => Err(invalid(format!("an image is saved as png, jpg or webp, not \"{other}\""))),
     }
 }
 
@@ -320,6 +338,50 @@ impl Inner {
         Ok(capture)
     }
 
+    /// The picture of a capture written into a file (`format`: png | jpg): the one the page drew when it
+    /// hands it in (`bytes`: the shapes drawn over the image), else the image as it is kept; a PNG keeps
+    /// the drawing when a person asked for it. Answers the size written and whether the drawing is kept.
+    fn picture_write(&self, capture: &Capture, path: &Path, format: &str, bytes: &[u8]) -> Result<(usize, bool)> {
+        let frame = if bytes.is_empty() {
+            if !capture.annotation_list.is_empty() {
+                return Err(invalid("what is drawn over the image is saved by the page handing the whole picture in"));
+            }
+            self.image_read(capture)?
+        } else {
+            image_ops::decode(bytes)?
+        };
+        let value_by_key = self.value_by_key();
+        let mut written = match format {
+            "jpg" => image_ops::jpeg_encode(&frame, number_of(&value_by_key, "save.jpgQuality").clamp(1.0, 100.0) as u8)?,
+            "webp" => image_ops::webp_encode(&frame)?,
+            _ => image_ops::png_encode(&frame, false)?,
+        };
+        // the drawing kept in the PNG, to be edited again when it is opened (edit_file.rs): asked for, and
+        // only where shapes are drawn (a picture alone is its own file)
+        let is_edit_kept = format == "png" && flag_of(&value_by_key, "save.isEditKept") && !capture.annotation_list.is_empty();
+        if is_edit_kept {
+            let image = self.image_png(capture)?;
+            let document = edit_file::document_make(&serde_json::to_value(capture).unwrap_or(Value::Null), &capture.annotation_list, &image, &frame);
+            written = edit_file::png_with_edit(&written, &document)?;
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|error| external(format!("the folder {} could not be made: {error}", dir.display())))?;
+        }
+        let temporary = path.with_extension(format!("{format}.part"));
+        std::fs::write(&temporary, &written).and_then(|_| std::fs::rename(&temporary, path)).map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            external(format!("{} could not be written: {error}", path.display()))
+        })?;
+        Ok((written.len(), is_edit_kept))
+    }
+
+    /// a capture bound to the file it was just written to, as it is now
+    fn saved_set(&self, capture: &mut Capture, path: &Path) {
+        let value_by_key = self.value_by_key();
+        capture.saved = Some(Saved { path: path.to_string_lossy().to_string(), time: name_format::time_text(&self.zone(&value_by_key).at(Utc::now())), stamp: capture.stamp() });
+        capture.deleted = None;
+    }
+
     /// where a capture would be saved now: `{ dir, name, ext, path }`, a path nothing lies at
     fn save_plan(&self, capture: &Capture, format: &str) -> Result<Value> {
         let value_by_key = self.value_by_key();
@@ -361,7 +423,7 @@ impl Api {
         }
         // what was in the trash longer than a person wants it kept
         session.trash_trim(&store, number_of(&value_by_key, "trash.keepDays").max(1.0), Utc::now())?;
-        Ok(Api { inner: Mutex::new(Inner { store, session, frozen: None, recording: None }), data_dir: data_dir.to_path_buf(), location: Mutex::new(Location { default_dir: data_dir.to_path_buf(), ..Location::default() }) })
+        Ok(Api { inner: Mutex::new(Inner { store, session, frozen: None, recording: None, send_preview: None }), data_dir: data_dir.to_path_buf(), location: Mutex::new(Location { default_dir: data_dir.to_path_buf(), ..Location::default() }) })
     }
 
     /// where the data folder comes from (the window says it after opening the core)
@@ -684,6 +746,44 @@ impl Api {
                 Ok(inner.answer(&capture.id))
             }
             "capture/file/delete" => self.capture_file_delete(param),
+            "image/encode" => {
+                use base64::Engine;
+                let frame = image_ops::decode(bytes)?;
+                let color_count = param.get("colorCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let (written, used) = if color_count == 0 { (image_ops::png_encode(&frame, false)?, 0) } else { image_ops::png_palette_encode(&frame, color_count)? };
+                Ok(json!({ "base64": base64::engine::general_purpose::STANDARD.encode(&written), "size": written.len(), "width": frame.width, "height": frame.height, "colorCount": used }))
+            }
+            "capture/compress/apply" => self.capture_compress_apply(param, bytes),
+            "capture/blank" => self.capture_blank(param),
+            "capture/send/plan" => self.capture_send_plan(param),
+            "capture/send" => self.capture_send(param, bytes),
+            "folder/list" => crate::folder::list(param_need(param, "path")?),
+            "folder/make" => crate::folder::make(param_need(param, "parent")?, param_text(param, "name")),
+            "folder/places" => {
+                let inner = self.lock();
+                let save_dir = inner.save_dir(&inner.value_by_key());
+                Ok(json!({ "placeList": crate::folder::place_list(&inner.session.data.folder_recent_list, &save_dir) }))
+            }
+            "folder/search" => crate::file_search::folder_search(param_text(param, "text"), param.get("limit").and_then(Value::as_u64).unwrap_or(200)),
+            "fileSearch/state" => {
+                let state = crate::file_search::state();
+                // where it runs from, remembered to start it again
+                if let Some(exe) = state["exe"].as_str().filter(|exe| !exe.is_empty()) {
+                    let mut inner = self.lock();
+                    if inner.session.data.file_search_exe != exe {
+                        inner.session.data.file_search_exe = exe.to_string();
+                        let inner_ref = &mut *inner;
+                        inner_ref.session.write(&inner_ref.store)?;
+                    }
+                }
+                let mut state = state;
+                state["isStartable"] = json!(!self.lock().session.data.file_search_exe.is_empty());
+                Ok(state)
+            }
+            "fileSearch/start" => {
+                let exe = self.lock().session.data.file_search_exe.clone();
+                crate::file_search::start(&exe)
+            }
             "capture/forget" => {
                 let mut inner = self.lock();
                 let id = param_need(param, "id")?.to_string();
@@ -719,14 +819,7 @@ impl Api {
                 record::trim::video_info(&path)
             }
             "capture/video/apply" => self.video_apply(param),
-            "capture/name/set" => {
-                let mut inner = self.lock();
-                let mut capture = inner.session.capture(param_need(param, "id")?)?.clone();
-                capture.name = name_format::name_clean(param_need(param, "name")?);
-                let inner_ref = &mut *inner;
-                inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
-                Ok(inner.answer(&capture.id))
-            }
+            "capture/name/set" => self.capture_rename(param),
             "capture/save/plan" => {
                 let inner = self.lock();
                 let capture = inner.image_capture(param)?;
@@ -921,8 +1014,8 @@ impl Api {
         let file_name = Path::new(path).file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let bytes = std::fs::read(path).map_err(|error| not_found(format!("{path} could not be read: {error}")))?;
         match image::guess_format(&bytes) {
-            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Bmp) => {}
-            _ => return Err(invalid(format!("{file_name} is not a picture this app opens: PNG, JPEG or BMP"))),
+            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Bmp | image::ImageFormat::WebP) => {}
+            _ => return Err(invalid(format!("{file_name} is not a picture this app opens: PNG, JPEG, WebP or BMP"))),
         }
         let frame = image_ops::decode(&bytes).map_err(|error| invalid(format!("{file_name} is broken: {}", error.message)))?;
         let edit = edit_file::edit_of_png(&bytes);
@@ -1013,18 +1106,30 @@ impl Api {
         Ok(json!({ "token": token, "screenList": view }))
     }
 
-    /// a rectangle of a held screen (in the pixels of that screen) made a capture; the screens are let go
+    /// A rectangle of the held screens made a capture; the screens are let go. The rectangle is of the
+    /// desktop (its pixels, as the screens stand side by side), so it may reach across screens: each
+    /// screen's part is cut from what it held, what lies between screens is black. With `screenId` it is
+    /// of that screen alone, in its own pixels.
     fn frozen_crop(&self, param: &Value) -> Result<Value> {
         let mut inner = self.lock();
         let token = param_need(param, "token")?;
         let Some(frozen) = inner.frozen.take().filter(|frozen| frozen.token == token) else { return Err(not_found("the screens held are gone: capture again")) };
-        let screen_id = param_need(param, "screenId")?;
-        let Some((screen, frame)) = frozen.list.iter().find(|(screen, _)| screen.id == screen_id) else { return Err(not_found("there is no such screen")) };
-        let inside = Rect::of(&param["rect"])?;
-        let cut = image_ops::crop(frame, &inside)?;
-        let rect = Rect::new(screen.rect.x + inside.x.max(0), screen.rect.y + inside.y.max(0), cut.width, cut.height);
+        let said = Rect::of(&param["rect"])?;
+        let screen_id = param_text(param, "screenId");
+        let rect = if screen_id.is_empty() {
+            said
+        } else {
+            let Some((screen, _)) = frozen.list.iter().find(|(screen, _)| screen.id == screen_id) else { return Err(not_found("there is no such screen")) };
+            said.clip(&Rect::new(0, 0, screen.rect.width, screen.rect.height)).map(|inside| Rect::new(screen.rect.x + inside.x, screen.rect.y + inside.y, inside.width, inside.height)).ok_or_else(|| invalid("the rectangle holds no pixel of the screen"))?
+        };
+        let screen_list: Vec<Screen> = frozen.list.iter().map(|(screen, _)| screen.clone()).collect();
+        let rect = rect.clip(&capture::desktop_rect(&screen_list)).ok_or_else(|| invalid("the rectangle is outside every screen"))?;
+        let part_list: Vec<(Rect, &Frame)> = frozen.list.iter().map(|(screen, frame)| (screen.rect, frame.as_ref())).collect();
+        let cut = image_ops::compose(&part_list, &rect)?;
+        // the screen holding the most of it
+        let screen_id = screen_list.iter().max_by_key(|screen| screen.rect.clip(&rect).map(|inside| u64::from(inside.width) * u64::from(inside.height)).unwrap_or(0)).map(|screen| screen.id.clone()).unwrap_or_default();
         inner.session.data.rect_last = Some(rect.view());
-        let capture = inner.capture_new(&cut, "region", json!({ "rect": rect.view(), "screenId": screen.id }), frozen.time, None)?;
+        let capture = inner.capture_new(&cut, "region", json!({ "rect": rect.view(), "screenId": screen_id }), frozen.time, None)?;
         Ok(inner.answer(&capture.id))
     }
 
@@ -1035,41 +1140,367 @@ impl Api {
         let said_format = param_text(param, "format");
         let path = if said_path.is_empty() { PathBuf::from(inner.save_plan(&capture, said_format)?["path"].as_str().unwrap_or("")) } else { PathBuf::from(said_path) };
         let format = image_format_of(&if !said_format.is_empty() { said_format.to_string() } else { ext_of(&path.to_string_lossy()) })?;
-        // what the page drew over the image comes as the whole picture; else the image as it is kept
-        let frame = if bytes.is_empty() {
-            if !capture.annotation_list.is_empty() {
-                return Err(invalid("what is drawn over the image is saved by the page handing the whole picture in"));
-            }
-            inner.image_read(&capture)?
-        } else {
-            image_ops::decode(bytes)?
-        };
-        let value_by_key = inner.value_by_key();
-        let mut written = if format == "jpg" { image_ops::jpeg_encode(&frame, number_of(&value_by_key, "save.jpgQuality").clamp(1.0, 100.0) as u8)? } else { image_ops::png_encode(&frame, false)? };
-        // the drawing kept in the PNG, to be edited again when it is opened (edit_file.rs): asked for, and
-        // only where shapes are drawn (a picture alone is its own file)
-        let is_edit_kept = format == "png" && flag_of(&value_by_key, "save.isEditKept") && !capture.annotation_list.is_empty();
-        if is_edit_kept {
-            let image = inner.image_png(&capture)?;
-            let document = edit_file::document_make(&serde_json::to_value(&capture).unwrap_or(Value::Null), &capture.annotation_list, &image, &frame);
-            written = edit_file::png_with_edit(&written, &document)?;
-        }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|error| external(format!("the folder {} could not be made: {error}", dir.display())))?;
-        }
-        let temporary = path.with_extension(format!("{format}.part"));
-        std::fs::write(&temporary, &written).and_then(|_| std::fs::rename(&temporary, &path)).map_err(|error| {
-            let _ = std::fs::remove_file(&temporary);
-            external(format!("{} could not be written: {error}", path.display()))
-        })?;
-        capture.saved = Some(Saved { path: path.to_string_lossy().to_string(), time: name_format::time_text(&inner.zone(&value_by_key).at(Utc::now())), stamp: capture.stamp() });
-        capture.deleted = None;
+        let (size, is_edit_kept) = inner.picture_write(&capture, &path, format, bytes)?;
+        inner.saved_set(&mut capture, &path);
         let inner_ref = &mut *inner;
         inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
         let mut answer = inner.answer(&capture.id);
         answer["path"] = json!(path.to_string_lossy());
-        answer["size"] = json!(written.len());
+        answer["size"] = json!(size);
         answer["isEditKept"] = json!(is_edit_kept);
+        Ok(answer)
+    }
+
+    /// A whiteboard (doc/scap_core.md#a-whiteboard): a new capture of one color (`#rrggbb`), a grid drawn on
+    /// it when asked (dots or lines `gridSize` apart), to be drawn over; a tab like any other, of mode
+    /// `whiteboard`. Its sides are 16 to 16384 pixels, its pixels 64 million at most.
+    fn capture_blank(&self, param: &Value) -> Result<Value> {
+        let side = |key: &str| param.get(key).and_then(Value::as_u64).filter(|side| (16..=16_384).contains(side)).map(|side| side as u32).ok_or_else(|| invalid(format!("{key} is 16 to 16384 pixels")));
+        let (width, height) = (side("width")?, side("height")?);
+        if u64::from(width) * u64::from(height) > 64_000_000 {
+            return Err(invalid("a whiteboard holds 64 million pixels at most"));
+        }
+        let said = param_text(param, "color").trim_start_matches('#');
+        let channel = |at: usize| said.get(at..at + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        let rgb = match (said.len(), channel(0), channel(2), channel(4)) {
+            (6, Some(r), Some(g), Some(b)) => [r, g, b],
+            (0, ..) => [255, 255, 255],
+            _ => return Err(invalid("a color is #rrggbb")),
+        };
+        let spacing = param.get("gridSize").and_then(Value::as_u64).unwrap_or(24).clamp(4, 1000) as u32;
+        let grid = match param_text(param, "grid") {
+            "dots" => Some((image_ops::Grid::Dots, spacing)),
+            "lines" => Some((image_ops::Grid::Lines, spacing)),
+            "" | "none" => None,
+            other => return Err(invalid(format!("a grid is dots, lines or none, not \"{other}\""))),
+        };
+        let frame = image_ops::blank(width, height, rgb, grid);
+        let mut inner = self.lock();
+        let source = json!({ "whiteboard": { "color": format!("#{said}"), "grid": param_text(param, "grid"), "gridSize": spacing } });
+        let capture = inner.capture_new(&frame, "whiteboard", source, Utc::now(), None)?;
+        Ok(inner.answer(&capture.id))
+    }
+
+    /// A picture compressed (doc/scap_core.md#compressed): `bytes` are the file as it is written, made by
+    /// the page (JPEG, WebP) or by `image/encode` (a PNG of fewer colors), never encoded again here.
+    ///
+    /// - `replace` (in place): the capture's file is that file. Same folder and name; another format
+    ///   changes its extension (`name.png` becomes `name.jpg`) and the old file goes to the Recycle Bin.
+    ///   Never saved: written into the save folder. The capture's image becomes those pixels (a version of
+    ///   its own: undone, the picture comes back, its file stays as written), what was drawn over it in them.
+    /// - `new`: written at `path` (the person chose it: written over), else beside the capture's file as
+    ///   `{name}_{suffix}.{ext}` under a free name; it opens as a tab of its own, bound to it.
+    fn capture_compress_apply(&self, param: &Value, bytes: &[u8]) -> Result<Value> {
+        let format = match param_text(param, "format") {
+            "jpg" | "jpeg" => "jpg",
+            "webp" => "webp",
+            "png" => "png",
+            other => return Err(invalid(format!("a picture is compressed as jpg, webp or png, not \"{other}\""))),
+        };
+        let frame = image_ops::decode(bytes)?;
+        let mut inner = self.lock();
+        let mut capture = inner.image_capture(param)?;
+        let bound = capture.saved.as_ref().map(|saved| saved.path.clone()).or_else(|| capture.deleted.as_ref().map(|deleted| deleted.path.clone()));
+        let dir = match &bound {
+            Some(path) => Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default(),
+            None => inner.save_dir(&inner.value_by_key()),
+        };
+        let write = |path: &Path| -> Result<()> {
+            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(|error| external(format!("{} could not be made: {error}", path.display())))?;
+            let temporary = path.with_extension(format!("{format}.part"));
+            std::fs::write(&temporary, bytes).and_then(|_| std::fs::rename(&temporary, path)).map_err(|error| {
+                let _ = std::fs::remove_file(&temporary);
+                external(format!("{} could not be written: {error}", path.display()))
+            })
+        };
+        match param_text(param, "mode") {
+            "replace" => {
+                let stem = bound.as_deref().and_then(|path| Path::new(path).file_stem()).map(|stem| stem.to_string_lossy().to_string()).unwrap_or_else(|| capture.name.clone());
+                let path = match &bound {
+                    Some(_) => dir.join(format!("{stem}.{format}")),
+                    None => common_system::file_name_free(&dir, &format!("{stem}.{format}")),
+                };
+                let old = bound.as_ref().map(PathBuf::from).filter(|old| old.is_file() && !common_system::file_same(old, &path));
+                // another file of that name there (name.jpg beside name.png) is never written over
+                if path.exists() && !bound.as_ref().is_some_and(|bound| common_system::file_same(Path::new(bound), &path)) {
+                    return Err(conflict(format!("{} is there already: save as a new image instead", path.display())));
+                }
+                write(&path)?;
+                let mut old_text = String::new();
+                if let Some(old) = old {
+                    crate::trash::file_trash(&old)?;
+                    old_text = old.to_string_lossy().to_string();
+                    if capture.source["path"].as_str() == Some(old_text.as_str()) {
+                        capture.source["path"] = json!(path.to_string_lossy());
+                    }
+                }
+                capture = inner.image_put(capture, &frame, "compressed", Some(&json!([])))?;
+                inner.saved_set(&mut capture, &path);
+                let inner_ref = &mut *inner;
+                inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
+                let mut answer = inner.answer(&capture.id);
+                answer["path"] = json!(path.to_string_lossy());
+                answer["size"] = json!(bytes.len());
+                answer["oldPath"] = json!(old_text);
+                Ok(answer)
+            }
+            "new" => {
+                let said = param_text(param, "path");
+                let path = if said.is_empty() {
+                    let suffix = name_format::name_clean(param_text(param, "suffix"));
+                    common_system::file_name_free(&dir, &format!("{}{}.{format}", capture.name, if suffix.is_empty() { String::new() } else { format!("_{suffix}") }))
+                } else {
+                    PathBuf::from(said)
+                };
+                write(&path)?;
+                let path_text = path.to_string_lossy().to_string();
+                let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G']);
+                let mut made = inner.capture_new(&frame, "file", json!({ "path": path_text, "compressedFrom": capture.id }), Utc::now(), is_png.then_some(bytes))?;
+                made.name = path.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or(made.name);
+                made.saved = Some(Saved { path: path_text.clone(), time: made.time.clone(), stamp: made.stamp() });
+                let inner_ref = &mut *inner;
+                inner_ref.session.capture_write(&inner_ref.store, made.clone())?;
+                let mut answer = inner.answer(&made.id);
+                answer["path"] = json!(path_text);
+                answer["size"] = json!(bytes.len());
+                Ok(answer)
+            }
+            _ => Err(invalid("a picture compressed is saved in place (replace) or as a new image (new)")),
+        }
+    }
+
+    /// the folder captures are sent to: one that is there
+    fn send_folder(param: &Value) -> Result<PathBuf> {
+        let folder = PathBuf::from(param_need(param, "folder")?);
+        if !folder.is_dir() {
+            return Err(not_found(format!("the folder {} is not there", folder.display())));
+        }
+        Ok(folder)
+    }
+
+    /// What sending captures to a folder would do (doc/scap_core.md#sent-to-a-folder), each:
+    /// `{ id, name, kind, action: move | copy | save, from?, to, fileName, isChanged, coming, clash?, bothPath, problem? }`.
+    /// `clash`: a file of the same name is there (`{ path, size, mtimeMs, width?, height?, preview? }`),
+    /// to be replaced, kept beside (`bothPath`) or skipped; `preview`: its place to be read (a picture).
+    fn capture_send_plan(&self, param: &Value) -> Result<Value> {
+        let folder = Api::send_folder(param)?;
+        let mode = if param_text(param, "mode") == "copy" { "copy" } else { "move" };
+        let id_list: Vec<String> = param["idList"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(String::from)).collect();
+        if id_list.is_empty() {
+            return Err(invalid("idList names the captures sent"));
+        }
+        let mut inner = self.lock();
+        let ext = image_format_of(&text_of(&inner.value_by_key(), "save.format")).unwrap_or("png");
+        let token = inner.store.id_new();
+        let mut preview_list = Vec::new();
+        let mut item_list = Vec::new();
+        for id in &id_list {
+            let capture = inner.session.capture(id)?.clone();
+            let from = capture.saved.as_ref().map(|saved| PathBuf::from(&saved.path)).filter(|path| path.is_file());
+            let file_name = match &from {
+                Some(from) => from.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+                None => format!("{}.{ext}", capture.name),
+            };
+            let to = folder.join(&file_name);
+            let action = if from.is_some() { mode } else { "save" };
+            let coming_meta = from.as_ref().and_then(|from| std::fs::metadata(from).ok());
+            let mut item = json!({
+                "id": capture.id, "name": capture.name, "kind": capture.kind, "action": action, "fileName": file_name,
+                "from": from.as_ref().map(|from| from.to_string_lossy().to_string()), "to": to.to_string_lossy(),
+                "isChanged": capture.kind == "image" && capture.is_dirty(),
+                "coming": { "size": coming_meta.as_ref().map(|meta| meta.len()), "mtimeMs": coming_meta.as_ref().and_then(mtime_ms_of), "width": capture.width, "height": capture.height },
+                "clash": Value::Null,
+            });
+            if capture.kind != "image" && from.is_none() {
+                item["problem"] = json!("its file is no longer there");
+            } else if from.as_ref().is_some_and(|from| common_system::file_same(from, &to)) {
+                item["problem"] = json!("it is in that folder already");
+            } else if let Ok(meta) = std::fs::metadata(&to) {
+                let mut clash = json!({ "path": to.to_string_lossy(), "size": meta.len(), "mtimeMs": mtime_ms_of(&meta), "isDir": meta.is_dir() });
+                if meta.is_file() && matches!(ext_of(&file_name).as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif") {
+                    if let Some((width, height)) = std::fs::read(&to).ok().and_then(|bytes| image_ops::size_of(&bytes).ok()) {
+                        clash["width"] = json!(width);
+                        clash["height"] = json!(height);
+                    }
+                    clash["preview"] = json!(format!("send/{token}/{}", preview_list.len()));
+                    preview_list.push(to.clone());
+                }
+                item["clash"] = clash;
+                item["bothPath"] = json!(common_system::file_name_free(&folder, &file_name).to_string_lossy());
+                if meta.is_dir() {
+                    item["problem"] = json!("a folder of that name is there");
+                }
+            }
+            item_list.push(item);
+        }
+        inner.send_preview = Some((token, preview_list));
+        let clash_count = item_list.iter().filter(|item| !item["clash"].is_null() && item.get("problem").is_none()).count();
+        Ok(json!({ "folder": folder.to_string_lossy(), "mode": mode, "itemList": item_list, "clashCount": clash_count }))
+    }
+
+    /// A capture sent to a folder (doc/scap_core.md#sent-to-a-folder). Its file there: moved (the capture
+    /// bound to it where it went) or copied (the capture stays bound to its own); a picture changed since
+    /// it was saved is written there as it is seen now. No file: written there, and bound to it. A file
+    /// of the same name there is replaced (into the Recycle Bin), kept beside (`_2`), or the capture is
+    /// skipped, as `onClash` says; said nothing, it is refused. bytes: the picture as it is seen, when
+    /// shapes are drawn over it and it is written.
+    fn capture_send(&self, param: &Value, bytes: &[u8]) -> Result<Value> {
+        let folder = Api::send_folder(param)?;
+        let mode = if param_text(param, "mode") == "copy" { "copy" } else { "move" };
+        let mut inner = self.lock();
+        let id = param_need(param, "id")?;
+        let mut capture = inner.session.capture(id)?.clone();
+        let from = capture.saved.as_ref().map(|saved| PathBuf::from(&saved.path)).filter(|path| path.is_file());
+        let is_image = capture.kind == "image";
+        if !is_image && from.is_none() {
+            return Err(not_found("the file of the recording is no longer there"));
+        }
+        let ext = image_format_of(&text_of(&inner.value_by_key(), "save.format")).unwrap_or("png");
+        let file_name = match &from {
+            Some(from) => from.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+            None => format!("{}.{ext}", capture.name),
+        };
+        let mut to = folder.join(&file_name);
+        if from.as_ref().is_some_and(|from| common_system::file_same(from, &to)) {
+            return Err(conflict(format!("{} is in that folder already", file_name)));
+        }
+        // the picture as it is seen is written: never saved, or changed since
+        let is_written = is_image && (from.is_none() || capture.is_dirty());
+        if is_written && bytes.is_empty() && !capture.annotation_list.is_empty() {
+            return Err(invalid("what is drawn over the image is written by the page handing the whole picture in"));
+        }
+        let mut is_replaced = false;
+        if let Ok(meta) = std::fs::symlink_metadata(&to) {
+            match param_text(param, "onClash") {
+                "skip" => {
+                    let mut answer = inner.answer(&capture.id);
+                    answer["result"] = json!("skipped");
+                    return Ok(answer);
+                }
+                "both" => to = common_system::file_name_free(&folder, &file_name),
+                "replace" if meta.is_file() => is_replaced = true,
+                "replace" => return Err(conflict(format!("a folder named {file_name} is there"))),
+                _ => return Err(conflict(format!("{} is there already", to.display()))),
+            }
+        }
+        let format = image_format_of(&ext_of(&to.to_string_lossy())).unwrap_or(ext);
+        let result = match from {
+            None => {
+                if is_replaced {
+                    crate::trash::file_trash(&to)?;
+                }
+                inner.picture_write(&capture, &to, format, bytes)?;
+                inner.saved_set(&mut capture, &to);
+                "saved"
+            }
+            Some(from) => {
+                // the file moved or copied with the core free: a video onto a share takes a while
+                drop(inner);
+                if is_replaced {
+                    crate::trash::file_trash(&to)?;
+                }
+                if mode == "move" {
+                    common_system::file_move(&from, &to)?;
+                } else if !is_written {
+                    common_system::file_copy(&from, &to)?;
+                }
+                inner = self.lock();
+                // read again: what changed of it meanwhile is kept
+                capture = inner.session.capture(id)?.clone();
+                if mode == "move" {
+                    let (from_text, to_text) = (from.to_string_lossy().to_string(), to.to_string_lossy().to_string());
+                    // the file it was opened from, the video it plays: where the file went
+                    if capture.source["path"].as_str() == Some(from_text.as_str()) {
+                        capture.source["path"] = json!(to_text);
+                    }
+                    if let Some(record) = capture.record.as_mut().filter(|record| record["path"].as_str() == Some(from_text.as_str())) {
+                        record["path"] = json!(to_text);
+                    }
+                    if let Some(saved) = capture.saved.as_mut() {
+                        saved.path = to_text;
+                    }
+                    // a picture changed since it was saved: the file there is the picture as it is seen
+                    if is_written {
+                        inner.picture_write(&capture, &to, format, bytes)?;
+                        inner.saved_set(&mut capture, &to);
+                    }
+                    // its name is its file's (kept beside another: name_2)
+                    capture.name = to.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or(capture.name);
+                    "moved"
+                } else {
+                    if is_written {
+                        inner.picture_write(&capture, &to, format, bytes)?;
+                    }
+                    "copied"
+                }
+            }
+        };
+        crate::folder::recent_touch(&mut inner.session.data.folder_recent_list, &folder.to_string_lossy());
+        let inner_ref = &mut *inner;
+        inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
+        inner_ref.session.write(&inner_ref.store)?;
+        let mut answer = inner.answer(&capture.id);
+        answer["result"] = json!(result);
+        answer["path"] = json!(to.to_string_lossy());
+        Ok(answer)
+    }
+
+    /// A capture renamed (doc/scap_core.md#renaming): its tab, and the file it is bound to with it, in
+    /// the same folder, its extension kept. A name another file of that folder has is refused, never
+    /// given `_2`: the person chose it. Its file not there (deleted, gone): a picture is written again
+    /// under the new name by Save; a recording, whose file the app never writes, keeps saying where it was.
+    fn capture_rename(&self, param: &Value) -> Result<Value> {
+        let mut inner = self.lock();
+        let id = param_need(param, "id")?;
+        let mut capture = inner.session.capture(id)?.clone();
+        let bound = capture.saved.as_ref().map(|saved| saved.path.clone()).or_else(|| capture.deleted.as_ref().map(|deleted| deleted.path.clone()));
+        let ext = bound.as_deref().and_then(|path| Path::new(path).extension()).map(|ext| ext.to_string_lossy().to_string()).unwrap_or_default();
+        let said = param_need(param, "name")?.trim();
+        // its file's extension typed with the name is the extension, not a part of the name
+        let said = said.len().checked_sub(ext.len() + 1).filter(|_| !ext.is_empty()).and_then(|at| said.get(at..).filter(|end| end.eq_ignore_ascii_case(&format!(".{ext}"))).map(|_| &said[..at])).unwrap_or(said);
+        if said.trim().is_empty() {
+            return Err(invalid("a name is not empty"));
+        }
+        let name = name_format::name_clean(said);
+        let path_renamed = |path: &str| -> String {
+            let path = Path::new(path);
+            let file = if ext.is_empty() { name.clone() } else { format!("{name}.{ext}") };
+            path.with_file_name(file).to_string_lossy().to_string()
+        };
+        let mut renamed_from = String::new();
+        if let Some(saved) = capture.saved.as_mut() {
+            let from = PathBuf::from(&saved.path);
+            let to = path_renamed(&saved.path);
+            if from.is_file() {
+                if Path::new(&to) != from {
+                    common_system::file_rename(&from, Path::new(&to))?;
+                    renamed_from = saved.path.clone();
+                }
+                saved.path = to;
+            } else if capture.kind == "image" {
+                saved.path = to;
+            }
+        } else if let Some(deleted) = capture.deleted.as_mut().filter(|_| capture.kind == "image") {
+            deleted.path = path_renamed(&deleted.path);
+        }
+        if !renamed_from.is_empty() {
+            let path = capture.saved.as_ref().map(|saved| saved.path.clone()).unwrap_or_default();
+            // the file it was opened from, the video it plays: the file renamed
+            if capture.source["path"].as_str() == Some(renamed_from.as_str()) {
+                capture.source["path"] = json!(path);
+            }
+            if let Some(record) = capture.record.as_mut().filter(|record| record["path"].as_str() == Some(renamed_from.as_str())) {
+                record["path"] = json!(path);
+            }
+        }
+        capture.name = name;
+        let inner_ref = &mut *inner;
+        inner_ref.session.capture_write(&inner_ref.store, capture.clone())?;
+        let mut answer = inner.answer(&capture.id);
+        answer["isFileRenamed"] = json!(!renamed_from.is_empty());
+        if !renamed_from.is_empty() {
+            answer["path"] = capture.saved.as_ref().map(|saved| json!(saved.path)).unwrap_or(Value::Null);
+        }
         Ok(answer)
     }
 
@@ -1264,6 +1695,12 @@ impl Api {
                 drop(inner);
                 let frame = frame.ok_or_else(|| not_found("the screens held are gone"))?;
                 Ok(FileGot::Bytes("image/bmp".into(), Arc::new(image_ops::bmp_encode(&frame))))
+            }
+            ["send", token, index] => {
+                let path = inner.send_preview.as_ref().filter(|(held, _)| held == token).and_then(|(_, list)| list.get(index.parse::<usize>().ok()?)).cloned();
+                drop(inner);
+                let path = path.ok_or_else(|| not_found("that picture is no longer shown"))?;
+                Ok(FileGot::Path(content_type_of(&ext_of(&path.to_string_lossy())).into(), path))
             }
             ["record", id] => {
                 let capture = inner.session.capture(id)?;

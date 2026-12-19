@@ -33,8 +33,10 @@ test('a shape follows its image when it is cut and scaled', () => {
 test('the SVG of a shape is the same for the page and the picture, but for what the pointer finds', () => {
   const plain = shapeSvg(rect);
   assert.match(plain, /^<g data-shape-id="a"><rect x="10" y="20" width="30" height="40" stroke="#e7000b" stroke-width="3"/);
-  const hit = shapeSvg(rect, { isHitShown: true });
-  assert.ok(hit.includes('stroke="transparent" stroke-width="12"') && hit.endsWith(plain.slice('<g data-shape-id="a">'.length)));
+  // what the pointer finds reaches beyond the line by what the page says (a few pixels of its screen)
+  const hit = shapeSvg(rect, { isHitShown: true, hitReach: 2.5 });
+  assert.ok(hit.includes('stroke="transparent" stroke-width="8"') && hit.endsWith(plain.slice('<g data-shape-id="a">'.length)));
+  assert.ok(shapeSvg(rect, { isHitShown: true, hitReach: 20 }).includes('stroke="transparent" stroke-width="43"'));
   assert.ok(shapeSvg(arrow).includes('<polygon points="100,0 '));
   // what is typed never becomes markup
   const typed = shapeSvg(text);

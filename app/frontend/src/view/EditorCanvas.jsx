@@ -4,9 +4,13 @@
 //
 //   Select      a drag on the image selects a rectangle (cut to it, copy it); a drag inside it moves it,
 //               its handles resize it; a press on a shape selects it, a drag moves it
-//   a shape     a drag draws it (Rectangle, Ellipse, Line, Arrow, Pen, Highlighter)
-//   Text        a press opens a field where the text will stand: Enter keeps it, Shift+Enter breaks the
-//               line, Escape drops it
+//   a shape     a drag draws it (Rectangle, Ellipse, Line, Arrow, Pen, Highlighter); a rectangle and an
+//               ellipse take the fill of the bar
+//   Lasso       a drag draws a line by hand; brought back to where it began (its start ringed as the
+//               pointer nears it), it is closed there and then, an area taking the fill of the bar; let go
+//               elsewhere, it stays an open line
+//   Text        a press opens a field where the text will stand: Enter or Escape keeps it, Shift+Enter
+//               breaks the line
 //   Eraser      a drag erases what it passes over (draw/erase.js): a line cut where it passes, or a shape
 //               whole; a circle of the eraser's size follows the pointer
 //
@@ -20,7 +24,8 @@
 // precise editing a tool draws wherever it is pressed, and Select alone selects.
 //
 // A shape is one element, drawn again only when it changed (ShapeNode): a move of the pointer that
-// draws, moves or erases one shape leaves the others as they stand.
+// draws, moves or erases one shape leaves the others as they stand. A mosaic is a pattern of the SVG made
+// of the image (draw/mosaic.js), one a size of its blocks, which the shapes painted with it name.
 //
 // A zoom of 1 is a pixel of the image on a pixel of the screen, whatever the scaling of the screen.
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -28,15 +33,23 @@ import { observer } from 'mobx-react-lite';
 import { toJS } from 'mobx';
 import Box from '@mui/material/Box';
 import { eraseStep } from '../draw/erase.js';
-import { rectNormal, shapeBody, shapeBounds, shapeFit, shapeIdNew as idNew, shapeIsWorth, shapeListBounds, shapeMove, textEdgeOf, textFontOf, textLangOf, textLineListOf, textMeasureSet, TEXT_LINE } from '../draw/shape.js';
+import { mosaicOf } from '../draw/mosaic.js';
+import {
+  FILL_KIND_LIST, HIGHLIGHT_COLOR, mosaicDefs, mosaicSizeListOf, PAINT, pathOf, rectNormal, shapeBody, shapeBounds, shapeFit, shapeIdNew as idNew, shapeIsWorth, shapeListBounds, shapeMove, textEdgeOf, textFontOf,
+  textLangOf, textLineListOf, textMeasureSet, TEXT_LINE,
+} from '../draw/shape.js';
 import { language, t } from '../i18n.js';
-import { annotationSet, captureUrl, store, zoomOf, zoomStep } from '../store.js';
+import { annotationSet, captureUrl, COLOR_LIST, store, zoomOf, zoomStep } from '../store.js';
 
 const HANDLE_LIST = [['nw', 0, 0], ['n', 0.5, 0], ['ne', 1, 0], ['e', 1, 0.5], ['se', 1, 1], ['s', 0.5, 1], ['sw', 0, 1], ['w', 0, 0.5]];
 const CURSOR_BY_HANDLE = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 // the smallest a box of shapes is made by its handles, in pixels of the image
 const BOX_LEAST = 4;
+// a lasso, in the page's own pixels: its start is ringed once the line came back nearer than NEAR, after
+// it went farther; nearer than CLOSE, it is closed there
+const LASSO_NEAR = 24;
+const LASSO_CLOSE = 8;
 
 // a text is measured as the page draws it (where its lines break, the box around it)
 const measureContext = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
@@ -79,15 +92,22 @@ function boxResize(box, handle, dx, dy, isRatio) {
 }
 
 // a shape as it is drawn: the same shape (a shape is replaced, never changed in place) is not drawn again
-const ShapeNode = memo(function ShapeNode({ shape, isHitShown }) {
-  return <g data-shape-id={shape.id} dangerouslySetInnerHTML={{ __html: shapeBody(shape, { isHitShown }) }} />;
+const ShapeNode = memo(function ShapeNode({ shape, isHitShown, hitReach }) {
+  return <g data-shape-id={shape.id} dangerouslySetInnerHTML={{ __html: shapeBody(shape, { isHitShown, hitReach }) }} />;
 });
+// how near a press must be to a line to find it, in pixels of the screen beyond its edge
+const HIT_REACH = 5;
 
 export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) {
   const ground = useRef(null);
   const svg = useRef(null);
+  const image = useRef(null);
   const drag = useRef(null);
   const ring = useRef(null);
+  // the blocks of the mosaics shown, by their size: { url, width, height } (draw/mosaic.js)
+  const [mosaicBySize, mosaicBySizeSet] = useState({});
+  // the line of a lasso drawn has come back near where it began: it closes there
+  const [isLassoNear, lassoNearSet] = useState(false);
   // a shape being drawn
   const [draft, draftSet] = useState(null);
   // the shapes as a drag leaves them so far (shapes moved, the eraser), written when it lets go
@@ -115,7 +135,7 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
   }, []);
 
   // a tab changed: what was being drawn or typed belongs to the other image
-  useEffect(() => { draftSet(null); previewSet(null); typingSet(null); drag.current = null; }, [capture.id, capture.imageVersion]);
+  useEffect(() => { draftSet(null); previewSet(null); typingSet(null); lassoNearSet(false); drag.current = null; }, [capture.id, capture.imageVersion]);
 
   // the eraser put down while it is dragged (Escape): what it erased so far is not kept
   useEffect(() => {
@@ -252,13 +272,21 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
       return;
     }
     if (tool !== 'select') {
-      const base = { id: idNew(), kind: tool, color: store.style.color, width: store.style.width };
+      const { color, fill, mosaicSize } = store.style;
+      const isArea = FILL_KIND_LIST.includes(tool);
+      // no line is for an area with a fill alone; a mosaic's blocks are kept with what shows one
+      const line = color === PAINT.none && !(isArea && fill !== PAINT.none) ? COLOR_LIST[0] : color;
+      const base = { id: idNew(), kind: tool, color: line, width: store.style.width, ...(isArea ? { fill } : {}), ...(line === PAINT.mosaic || (isArea && fill === PAINT.mosaic) ? { mosaicSize } : {}) };
+      const isHighlightLess = [PAINT.mosaic, PAINT.none, '#0a0a0a', '#ffffff'].includes(color);
       const shape = tool === 'line' || tool === 'arrow' ? { ...base, x1: point.x, y1: point.y, x2: point.x, y2: point.y }
         : tool === 'pen' ? { ...base, pointList: [penPointOf(placeOf(event))], isSmooth: true }
-          : tool === 'highlight' ? { ...base, x: point.x, y: point.y, w: 0, h: 0, color: store.style.color === '#0a0a0a' || store.style.color === '#ffffff' ? '#f5c400' : store.style.color }
-            : { ...base, x: point.x, y: point.y, w: 0, h: 0 };
-      drag.current = { kind: 'draw', start: point };
+          : tool === 'lasso' ? { ...base, pointList: [penPointOf(placeOf(event))], isClosed: false, isSmooth: true }
+            : tool === 'highlight' ? { ...base, x: point.x, y: point.y, w: 0, h: 0, color: isHighlightLess ? HIGHLIGHT_COLOR : color, mosaicSize: undefined }
+              : { ...base, x: point.x, y: point.y, w: 0, h: 0 };
+      if (shape.mosaicSize === undefined) delete shape.mosaicSize;
+      drag.current = { kind: 'draw', start: point, isHand: tool === 'pen' || tool === 'lasso', shape, isAway: false };
       draftSet(shape);
+      lassoNearSet(false);
       return;
     }
     const inside = selection ? rectNormal(selection) : null;
@@ -286,9 +314,36 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
     const [dx, dy] = [point.x - now.start.x, point.y - now.start.y];
     // a line drawn by hand takes every place the pointer was at since the last move, but those less than
     // a pixel of the screen from the last one (the jitter of a hand)
-    const penPlaceList = now.kind === 'draw' && store.tool === 'pen'
+    const penPlaceList = now.kind === 'draw' && now.isHand
       ? (() => { const box = svg.current.getBoundingClientRect(); const list = event.nativeEvent.getCoalescedEvents?.() ?? []; return (list.length ? list : [event]).map((one) => penPointOf(placeOf(one, box))); })()
       : [];
+    if (now.kind === 'draw' && now.shape.kind === 'lasso') {
+      // a lasso: its points as a pen's; brought back to its start, closed there, and done
+      const shape = now.shape;
+      const pointList = [...shape.pointList];
+      for (const one of penPlaceList) {
+        const last = pointList[pointList.length - 1];
+        if (Math.hypot(one[0] - last[0], one[1] - last[1]) >= 1 / scale) pointList.push(one);
+      }
+      const [first, last] = [pointList[0], pointList[pointList.length - 1]];
+      const distance = Math.hypot(last[0] - first[0], last[1] - first[1]) * scale;
+      if (distance > LASSO_NEAR) now.isAway = true;
+      const isNear = now.isAway && distance <= LASSO_NEAR;
+      if (isNear !== isLassoNear) lassoNearSet(isNear);
+      if (now.isAway && distance <= LASSO_CLOSE && pointList.length > 2) {
+        drag.current = null;
+        draftSet(null);
+        lassoNearSet(false);
+        const closed = { ...shape, pointList, isClosed: true };
+        if (shapeIsWorth(closed)) annotationSet(capture, [...toJS(shapeList), closed]);
+        return;
+      }
+      if (pointList.length !== shape.pointList.length) {
+        now.shape = { ...shape, pointList };
+        draftSet(now.shape);
+      }
+      return;
+    }
     if (now.kind === 'draw') {
       draftSet((shape) => {
         if (!shape) return shape;
@@ -364,7 +419,7 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
       previewSet(null);
       if (now.list !== now.base) annotationSet(capture, now.list);
       else if (now.isWholePassed) {
-        store.noticeSet('info', t('A text and a highlighted area are not cut: they are erased whole.'),
+        store.noticeSet('info', t('A text, a highlighted area and a filled area are not cut: they are erased whole.'),
           { label: t('Whole shape'), act: () => { store.eraseMode = 'shape'; store.noticeSet(null); } });
       }
       return;
@@ -372,7 +427,13 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
     if (now.kind === 'draw') {
       const shape = draft;
       draftSet(null);
-      if (shape && shapeIsWorth(shape)) annotationSet(capture, [...toJS(shapeList), shape.kind === 'pen' || shape.kind === 'line' || shape.kind === 'arrow' ? shape : { ...shape, ...rectNormal(shape) }]);
+      lassoNearSet(false);
+      // a lasso let go away from its start stays an open line: with no line, it would show nothing
+      if (shape?.kind === 'lasso' && shape.color === PAINT.none && shape.pointList.length > 1) {
+        store.noticeSet('info', t('An open lasso without a line shows nothing: draw back to where it began to close it.'));
+        return;
+      }
+      if (shape && shapeIsWorth(shape)) annotationSet(capture, [...toJS(shapeList), ['pen', 'lasso', 'line', 'arrow'].includes(shape.kind) ? shape : { ...shape, ...rectNormal(shape) }]);
     } else if (now.kind === 'shape-resize') {
       if (now.isMoved) annotationSet(capture, now.list);
       previewSet(null);
@@ -389,6 +450,20 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
 
   // the shapes as they are seen: where a drag has them, with the one being drawn
   const drawnList = (preview ?? (draft ? [...shapeList, draft] : shapeList)).filter((shape) => shape.id !== typing?.id);
+  // the mosaics they show, made of the image once it is loaded (each size once: draw/mosaic.js)
+  const mosaicSizeKey = mosaicSizeListOf(drawnList).join(',');
+  useEffect(() => {
+    const element = image.current;
+    if (!element || !mosaicSizeKey) return undefined;
+    let isGone = false;
+    const make = () => {
+      if (isGone || !element.naturalWidth) return;
+      mosaicBySizeSet(Object.fromEntries(mosaicSizeKey.split(',').map((size) => [size, mosaicOf(element, Number(size))])));
+    };
+    if (element.complete && element.naturalWidth) make();
+    else element.addEventListener('load', make, { once: true });
+    return () => { isGone = true; element.removeEventListener('load', make); };
+  }, [mosaicSizeKey, capture.imageVersion]);
   const selectionRect = selection ? rectNormal(selection) : null;
   const selectedIdSet = new Set(store.shapeIdSelectedList);
   const selectedBoxList = selectedIdSet.size ? drawnList.filter((shape) => selectedIdSet.has(shape.id)).map((shape) => ({ id: shape.id, ...shapeBounds(shape) })) : [];
@@ -428,15 +503,30 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
   return (
     <Box ref={ground} sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto', display: 'flex', bgcolor: (theme) => (theme.palette.mode === 'dark' ? '#2a2a2a' : '#c8c8c8'), '@media (prefers-color-scheme: dark)': { bgcolor: '#262626' } }}>
       <Box sx={{ position: 'relative', flex: 'none', m: 'auto', width: shown.width, height: shown.height, boxShadow: '0 0 0 1px rgba(0,0,0,0.25), 0 2px 10px rgba(0,0,0,0.25)', lineHeight: 0, bgcolor: '#ffffff' }}>
-        <img src={captureUrl(capture)} alt={capture.name} draggable={false} crossOrigin="anonymous"
+        <img ref={image} src={captureUrl(capture)} alt={capture.name} draggable={false} crossOrigin="anonymous"
           style={{ display: 'block', width: '100%', height: '100%', imageRendering: zoom >= 2 ? 'pixelated' : 'auto', userSelect: 'none' }} />
         <svg ref={svg} data-editor-canvas="" viewBox={`0 0 ${capture.width} ${capture.height}`} preserveAspectRatio="none"
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'hidden', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', cursor }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onPointerLeave={() => { if (!drag.current) ringShow(null); }} onDoubleClick={textRetype}
           onContextMenu={(event) => { event.preventDefault(); if (!drag.current) onMenu?.({ x: event.clientX, y: event.clientY }); }}>
+          <defs dangerouslySetInnerHTML={{ __html: mosaicDefs(mosaicBySize) }} />
           <g style={{ cursor: isShapePicked ? 'move' : undefined }}>
-            {drawnList.map((shape) => <ShapeNode key={shape.id} shape={shape} isHitShown={isShapePicked} />)}
+            {drawnList.map((shape) => <ShapeNode key={shape.id} shape={shape} isHitShown={isShapePicked} hitReach={Math.round((HIT_REACH / scale) * 10) / 10} />)}
           </g>
+          {draft?.kind === 'lasso' ? (
+            // where the lasso began: ringed, and its ring filled with the reach that closes it once the line comes near
+            <g data-lasso-start="" pointerEvents="none">
+              {/* a lasso of no line is followed by a dashed line while it is drawn: a person sees where it went */}
+              {draft.color === PAINT.none ? (
+                <>
+                  <path d={pathOf(draft.pointList, true)} fill="none" stroke="#ffffff" strokeWidth={px(3)} strokeLinecap="round" strokeLinejoin="round" />
+                  <path d={pathOf(draft.pointList, true)} fill="none" stroke="#2b7fff" strokeWidth={px(1.5)} strokeDasharray={`${px(5)} ${px(4)}`} strokeLinecap="round" strokeLinejoin="round" />
+                </>
+              ) : null}
+              {isLassoNear ? <circle cx={draft.pointList[0][0]} cy={draft.pointList[0][1]} r={px(LASSO_CLOSE)} fill="rgba(43,127,255,0.18)" stroke="#2b7fff" strokeWidth={px(1)} strokeDasharray={`${px(3)} ${px(2)}`} /> : null}
+              <circle cx={draft.pointList[0][0]} cy={draft.pointList[0][1]} r={px(isLassoNear ? 6 : 4.5)} fill={isLassoNear ? '#2b7fff' : '#ffffff'} stroke="#2b7fff" strokeWidth={px(1.5)} />
+            </g>
+          ) : null}
           {selectedBoxList.map((box) => (
             <rect key={box.id} data-selected-frame={box.id} x={box.x - px(4)} y={box.y - px(4)} width={box.w + px(8)} height={box.h + px(8)} fill="none" stroke="#2b7fff" strokeWidth={px(1)} strokeDasharray={`${px(4)} ${px(3)}`} pointerEvents="none" />
           ))}
@@ -474,8 +564,9 @@ export const EditorCanvas = observer(function EditorCanvas({ capture, onMenu }) 
             onBlur={typingKeep}
             onKeyDown={(event) => {
               event.stopPropagation();
-              if (event.key === 'Escape') { event.preventDefault(); typingSet(null); }
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); typingKeep(); }
+              // Escape leaves the typing as Enter does: what is typed is kept
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)) { event.preventDefault(); typingKeep(); }
             }}
             style={{
               position: 'absolute', left: typing.x * scale - 3, top: typing.y * scale - 2, minWidth: 80,

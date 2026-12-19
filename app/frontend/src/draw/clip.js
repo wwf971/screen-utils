@@ -6,7 +6,7 @@
 // written as a text (JSON) on the system's clipboard, so a copy outlives the tab, and a paste reads
 // whatever was copied last, a picture of another program included. What is read is checked shape by
 // shape: a clipboard is written by anyone.
-import { rectNormal, shapeBounds, shapeMove, SHAPE_KIND_LIST, TEXT_STYLE_LIST } from './shape.js';
+import { FILL_KIND_LIST, MOSAIC_SIZE, rectNormal, shapeBounds, shapeMove, SHAPE_KIND_LIST, TEXT_STYLE_LIST } from './shape.js';
 
 export const CLIP_FORMAT = 'screen-capture.shapes';
 // a paste over the very shapes it was copied from steps this far down and right, as often as it is pasted
@@ -18,7 +18,10 @@ const isText = (value) => typeof value === 'string';
 // a shape read from the clipboard as the app draws it, or null: what it does not know of it is dropped
 function shapeOfClip(said) {
   if (!said || typeof said !== 'object' || !SHAPE_KIND_LIST.includes(said.kind) || !isText(said.color)) return null;
-  const base = { id: isText(said.id) ? said.id : '', kind: said.kind, color: said.color };
+  const base = { id: isText(said.id) ? said.id : '', kind: said.kind, color: said.color,
+    // the fill of an area, the blocks of a mosaic
+    ...(FILL_KIND_LIST.includes(said.kind) && isText(said.fill) ? { fill: said.fill } : {}),
+    ...(isNumber(said.mosaicSize) ? { mosaicSize: Math.round(Math.min(MOSAIC_SIZE.max, Math.max(MOSAIC_SIZE.min, said.mosaicSize))) } : {}) };
   if (said.kind === 'text') {
     if (!isText(said.text) || ![said.x, said.y, said.size].every(isNumber)) return null;
     return { ...base, x: said.x, y: said.y, text: said.text, size: said.size,
@@ -29,9 +32,10 @@ function shapeOfClip(said) {
   if (said.kind === 'line' || said.kind === 'arrow') {
     return [said.x1, said.y1, said.x2, said.y2].every(isNumber) ? { ...base, x1: said.x1, y1: said.y1, x2: said.x2, y2: said.y2, width: said.width } : null;
   }
-  if (said.kind === 'pen') {
+  if (said.kind === 'pen' || said.kind === 'lasso') {
     const pointList = Array.isArray(said.pointList) ? said.pointList.filter((point) => Array.isArray(point) && isNumber(point[0]) && isNumber(point[1])).map(([x, y]) => [x, y]) : [];
-    return pointList.length > 1 ? { ...base, pointList, width: said.width, ...(said.isSmooth === true ? { isSmooth: true } : {}) } : null;
+    const isClosed = said.kind === 'lasso' && said.isClosed === true && pointList.length > 2;
+    return pointList.length > 1 ? { ...base, pointList, width: said.width, ...(said.isSmooth === true ? { isSmooth: true } : {}), ...(said.kind === 'lasso' ? { isClosed } : {}) } : null;
   }
   return [said.x, said.y, said.w, said.h].every(isNumber) ? { ...base, ...rectNormal(said), width: said.width } : null;
 }

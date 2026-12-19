@@ -514,3 +514,291 @@ fn a_file_name_format_of_the_first_versions_is_read_in_the_new_syntax() {
     assert_eq!(ask(&api, "config/get", json!({}))["value"]["save.nameFormat"], json!("shot_${date:YYYYMMDD}_${n:3}"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_capture_renamed_renames_its_file_and_never_another() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("rename");
+    let api = Api::open(&dir).unwrap();
+    let saved_dir = dir.join("saved");
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": saved_dir.to_string_lossy() }));
+    let take = || ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 0, "y": 0, "width": 120, "height": 90 } }))["id"].as_str().unwrap().to_string();
+    let tab_of = |answer: &Value, id: &str| answer["session"]["tabList"].as_array().unwrap().iter().find(|tab| tab["id"] == json!(id)).unwrap().clone();
+
+    // never saved: the tab alone is renamed, and Save writes the new name
+    let id = take();
+    let renamed = ask(&api, "capture/name/set", json!({ "id": id, "name": "  the login page  " }));
+    assert_eq!((tab_of(&renamed, &id)["name"].clone(), renamed["isFileRenamed"].clone()), (json!("the login page"), json!(false)));
+    assert_eq!(ask(&api, "capture/save/plan", json!({ "id": id }))["path"], json!(saved_dir.join("the login page.png").to_string_lossy()));
+
+    // saved: its file is renamed with it, in its folder, its extension kept (typed with it or not), still saved
+    let saved = PathBuf::from(ask(&api, "capture/save", json!({ "id": id }))["path"].as_str().unwrap());
+    let renamed = ask(&api, "capture/name/set", json!({ "id": id, "name": "login: error.PNG" }));
+    let path = saved_dir.join("login_ error.png");
+    assert!(!saved.exists() && path.is_file());
+    let tab = tab_of(&renamed, &id);
+    assert_eq!((tab["name"].clone(), tab["saved"]["path"].clone(), renamed["isFileRenamed"].clone()), (json!("login_ error"), json!(path.to_string_lossy()), json!(true)));
+    assert_eq!((tab["isFileFound"].clone(), tab["isDirty"].clone()), (json!(true), json!(false)));
+
+    // a name another file has is refused, and neither file is touched; an empty one too
+    let other_id = take();
+    let other = PathBuf::from(ask(&api, "capture/save", json!({ "id": other_id }))["path"].as_str().unwrap());
+    let other_name = other.file_stem().unwrap().to_string_lossy().to_string();
+    assert_eq!(refused(&api, "capture/name/set", json!({ "id": id, "name": other_name })), -3);
+    assert!(path.is_file() && other.is_file());
+    assert_eq!(tab_of(&json!({ "session": ask(&api, "session/get", json!({})) }), &id)["name"], json!("login_ error"));
+    assert_eq!(refused(&api, "capture/name/set", json!({ "id": id, "name": " .png " })), -1);
+
+    // its file deleted: Save writes it again under the new name
+    ask(&api, "capture/file/delete", json!({ "id": id }));
+    ask(&api, "capture/name/set", json!({ "id": id, "name": "again" }));
+    assert_eq!(ask(&api, "capture/save/plan", json!({ "id": id }))["path"], json!(saved_dir.join("again.png").to_string_lossy()));
+
+    // a file opened is that file: renamed, it is opened again by its new path alone
+    let opened_id = ask(&api, "capture/open", json!({ "path": other.to_string_lossy() }))["id"].as_str().unwrap().to_string();
+    assert_eq!(opened_id, other_id);
+    let outside = dir.join("outside.png");
+    std::fs::copy(&other, &outside).unwrap();
+    let opened_id = ask(&api, "capture/open", json!({ "path": outside.to_string_lossy() }))["id"].as_str().unwrap().to_string();
+    ask(&api, "capture/name/set", json!({ "id": opened_id, "name": "moved" }));
+    let moved = dir.join("moved.png");
+    assert!(!outside.exists() && moved.is_file());
+    assert_eq!(ask(&api, "capture/open", json!({ "path": moved.to_string_lossy() }))["id"], json!(opened_id));
+
+    // a recording: its video renamed, and played from there
+    ask(&api, "config/set", json!({ "key": "record.format", "value": "gif" }));
+    ask(&api, "record/start", json!({ "rect": { "x": 0, "y": 700, "width": 160, "height": 80 }, "fps": 20 }));
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let record_id = ask(&api, "record/stop", json!({}))["id"].as_str().unwrap().to_string();
+    let renamed = ask(&api, "capture/name/set", json!({ "id": record_id, "name": "demo" }));
+    let video = saved_dir.join("demo.gif");
+    let tab = tab_of(&renamed, &record_id);
+    assert!(video.is_file());
+    assert_eq!((tab["saved"]["path"].clone(), tab["record"]["path"].clone()), (json!(video.to_string_lossy()), json!(video.to_string_lossy())));
+    assert!(matches!(api.file_get(&format!("record/{record_id}")), Ok(FileGot::Path(_, played)) if played == video));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rectangle_of_the_frozen_screens_is_of_the_desktop_or_of_one_screen() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("frozen");
+    let api = Api::open(&dir).unwrap();
+    // the rectangle of the desktop: what stands outside every screen is cut away
+    let frozen = ask(&api, "frozen/take", json!({}));
+    let token = frozen["token"].as_str().unwrap().to_string();
+    let screen = &frozen["screenList"][0];
+    assert!(screen["file"].as_str().unwrap().starts_with(&format!("frozen/{token}/")));
+    let taken = ask(&api, "frozen/crop", json!({ "token": token, "rect": { "x": 1500, "y": 800, "width": 300, "height": 300 } }));
+    let tab = &taken["session"]["tabList"][0];
+    assert_eq!((tab["width"].as_u64(), tab["height"].as_u64()), (Some(100), Some(100)));
+    assert_eq!(taken["session"]["rectLast"], json!({ "x": 1500, "y": 800, "width": 100, "height": 100 }));
+    // the screens are let go with it
+    assert_eq!(refused(&api, "frozen/crop", json!({ "token": token, "rect": { "x": 0, "y": 0, "width": 10, "height": 10 } })), -2);
+
+    // of one screen, in its own pixels
+    let token = ask(&api, "frozen/take", json!({}))["token"].as_str().unwrap().to_string();
+    let taken = ask(&api, "frozen/crop", json!({ "token": token, "screenId": "1", "rect": { "x": 10, "y": 20, "width": 30, "height": 40 } }));
+    assert_eq!(taken["session"]["rectLast"], json!({ "x": 10, "y": 20, "width": 30, "height": 40 }));
+    let token = ask(&api, "frozen/take", json!({}))["token"].as_str().unwrap().to_string();
+    assert_eq!(refused(&api, "frozen/crop", json!({ "token": token, "rect": { "x": 5000, "y": 0, "width": 10, "height": 10 } })), -1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_capture_is_sent_to_a_folder_moved_or_copied_and_a_file_of_its_name_there_is_chosen_for() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("send");
+    let api = Api::open(&dir).unwrap();
+    let folder = |name: &str| {
+        let path = dir.join("out").join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path.to_string_lossy().to_string()
+    };
+    let (a, b, c) = (folder("a"), folder("b"), folder("c"));
+    let id = ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 0, "y": 0, "width": 40, "height": 30 } }))["id"].as_str().unwrap().to_string();
+    let tab = |answer: &Value| answer["session"]["tabList"].as_array().unwrap().iter().find(|one| one["id"] == json!(id)).cloned().unwrap();
+
+    // never saved: written there, and bound to it
+    let plan = ask(&api, "capture/send/plan", json!({ "idList": [id], "folder": a, "mode": "move" }));
+    assert_eq!(plan["itemList"][0]["action"], json!("save"));
+    assert_eq!(plan["clashCount"], json!(0));
+    let sent = ask(&api, "capture/send", json!({ "id": id, "folder": a, "mode": "move" }));
+    assert_eq!(sent["result"], json!("saved"));
+    let in_a = std::path::Path::new(&a).join(format!("{}.png", tab(&sent)["name"].as_str().unwrap()));
+    assert!(in_a.is_file());
+    assert_eq!(tab(&sent)["saved"]["path"], json!(in_a.to_string_lossy()));
+
+    // moved: the file goes, the capture with it
+    let sent = ask(&api, "capture/send", json!({ "id": id, "folder": b, "mode": "move" }));
+    assert_eq!(sent["result"], json!("moved"));
+    let in_b = std::path::Path::new(&b).join(in_a.file_name().unwrap());
+    assert!(!in_a.exists() && in_b.is_file());
+    assert_eq!(tab(&sent)["saved"]["path"], json!(in_b.to_string_lossy()));
+    assert_eq!(tab(&sent)["isDirty"], json!(false));
+    // already there
+    assert_eq!(refused(&api, "capture/send", json!({ "id": id, "folder": b, "mode": "move" })), -3);
+    assert_eq!(ask(&api, "capture/send/plan", json!({ "idList": [id], "folder": b, "mode": "move" }))["itemList"][0]["problem"], json!("it is in that folder already"));
+
+    // copied: a file there, the capture stays bound to its own
+    let sent = ask(&api, "capture/send", json!({ "id": id, "folder": c, "mode": "copy" }));
+    assert_eq!(sent["result"], json!("copied"));
+    let in_c = std::path::Path::new(&c).join(in_a.file_name().unwrap());
+    assert!(in_c.is_file() && in_b.is_file());
+    assert_eq!(tab(&sent)["saved"]["path"], json!(in_b.to_string_lossy()));
+
+    // a file of its name there: shown to compare, and chosen for
+    let plan = ask(&api, "capture/send/plan", json!({ "idList": [id], "folder": c, "mode": "copy" }));
+    assert_eq!(plan["clashCount"], json!(1));
+    let clash = &plan["itemList"][0]["clash"];
+    assert_eq!((clash["width"].as_u64(), clash["height"].as_u64()), (Some(40), Some(30)));
+    assert!(matches!(api.file_get(clash["preview"].as_str().unwrap()), Ok(FileGot::Path(..))));
+    let both_path = plan["itemList"][0]["bothPath"].as_str().unwrap().to_string();
+    assert!(both_path.ends_with("_2.png"), "{both_path}");
+    assert_eq!(refused(&api, "capture/send", json!({ "id": id, "folder": c, "mode": "copy" })), -3);
+    assert_eq!(ask(&api, "capture/send", json!({ "id": id, "folder": c, "mode": "copy", "onClash": "skip" }))["result"], json!("skipped"));
+    assert_eq!(ask(&api, "capture/send", json!({ "id": id, "folder": c, "mode": "copy", "onClash": "both" }))["path"], json!(both_path));
+    assert!(std::path::Path::new(&both_path).is_file());
+    std::fs::write(&in_c, b"another").unwrap();
+    assert_eq!(ask(&api, "capture/send", json!({ "id": id, "folder": c, "mode": "copy", "onClash": "replace" }))["result"], json!("copied"));
+    assert_ne!(std::fs::read(&in_c).unwrap(), b"another");
+
+    // moved beside a file of its name: the capture takes the name of its file
+    let sent = ask(&api, "capture/send", json!({ "id": id, "folder": c, "mode": "move", "onClash": "both" }));
+    assert!(tab(&sent)["name"].as_str().unwrap().ends_with("_3"), "{}", tab(&sent)["name"]);
+    assert!(!in_b.exists());
+
+    // the folders: gone through, and the places to start from, those sent to first
+    let listed = ask(&api, "folder/list", json!({ "path": dir.join("out").to_string_lossy() }));
+    assert_eq!(listed["folderList"].as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["a", "b", "c"]);
+    let place_list = ask(&api, "folder/places", json!({}))["placeList"].clone();
+    assert_eq!(place_list[0], json!({ "path": c, "group": "recent" }));
+    assert_eq!(refused(&api, "capture/send/plan", json!({ "idList": [id], "folder": dir.join("none").to_string_lossy() })), -2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_folder_is_found_through_file_search_when_it_runs() {
+    let dir = data_dir("file-search");
+    let api = Api::open(&dir).unwrap();
+    // File Search not running: said why, a folder is still gone through
+    let file = dir.join("FileSearch").join("api.json");
+    unsafe { std::env::set_var("FSCH_API_FILE", &file) };
+    let state = ask(&api, "fileSearch/state", json!({}));
+    assert_eq!(state["isFound"], json!(false));
+    assert!(state["why"].as_str().unwrap().starts_with("File Search is not running"));
+    assert_eq!(state["isStartable"], json!(false));
+    assert_eq!(refused(&api, "folder/search", json!({ "text": "docs" })), -3);
+    // File Search serving (a stand-in answering as it does)
+    let handler: common_local_service::Handler = std::sync::Arc::new(|name: &str, param: &Value| match name {
+        "app/info" => json!({ "code": 0, "data": {} }),
+        "search/simple" => {
+            assert_eq!(param["kind"], json!("folder"));
+            json!({ "code": 0, "data": { "total": 1, "ms": 2, "rowList": [{ "path": "Z:\\docs", "name": "docs", "folder": "Z:\\", "isDir": true, "size": 0, "mtime": 0 }] } })
+        }
+        _ => json!({ "code": -4, "message": "not offered" }),
+    });
+    let service = common_local_service::serve(file.clone(), "0.0.1", &["app/info", "search/simple"], handler).unwrap();
+    let state = ask(&api, "fileSearch/state", json!({}));
+    assert_eq!(state["isFound"], json!(true));
+    // where it runs from is remembered, to start it later
+    assert_eq!(state["isStartable"], json!(true));
+    let found = ask(&api, "folder/search", json!({ "text": "docs" }));
+    assert_eq!(found["rowList"], json!([{ "path": "Z:\\docs", "name": "docs", "folder": "Z:\\" }]));
+    service.stop();
+    assert_eq!(ask(&api, "fileSearch/state", json!({}))["isStartable"], json!(true));
+    unsafe { std::env::remove_var("FSCH_API_FILE") };
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_picture_compressed_is_saved_in_place_in_another_format_or_as_a_new_tab() {
+    if !stand_in() {
+        return;
+    }
+    use base64::Engine;
+    let dir = data_dir("compress");
+    let api = Api::open(&dir).unwrap();
+    let save_dir = dir.join("saved");
+    ask(&api, "config/set", json!({ "key": "save.dir", "value": save_dir.to_string_lossy() }));
+    let taken = ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 200, "y": 100, "width": 64, "height": 48 } }));
+    let id = taken["id"].as_str().unwrap().to_string();
+    let saved = ask(&api, "capture/save", json!({ "id": id }));
+    let png_path = std::path::PathBuf::from(saved["path"].as_str().unwrap());
+    let tab = |answer: &Value, id: &str| answer["session"]["tabList"].as_array().unwrap().iter().find(|one| one["id"] == json!(id)).cloned().unwrap();
+    assert_eq!(tab(&saved, &id)["fileSize"], json!(std::fs::metadata(&png_path).unwrap().len()));
+
+    // a PNG of fewer colors, made by the core from the picture the page hands in
+    let picture = std::fs::read(&png_path).unwrap();
+    let fewer = api.call_bytes("image/encode", &json!({ "format": "png", "colorCount": 16 }), &picture);
+    assert_eq!(fewer["code"], json!(0), "{}", fewer["message"]);
+    assert!(fewer["data"]["colorCount"].as_u64().unwrap() <= 16);
+    let fewer = base64::engine::general_purpose::STANDARD.decode(fewer["data"]["base64"].as_str().unwrap()).unwrap();
+    // in place, the same format: its file written over with exactly those bytes
+    let applied = api.call_bytes("capture/compress/apply", &json!({ "id": id, "mode": "replace", "format": "png" }), &fewer);
+    assert_eq!(applied["code"], json!(0), "{}", applied["message"]);
+    assert_eq!(std::fs::read(&png_path).unwrap(), fewer);
+    assert_eq!(tab(&applied["data"], &id)["isDirty"], json!(false));
+
+    // in place as JPEG: name.png becomes name.jpg, the PNG taken away, the tab bound to the JPEG
+    let frame = scap::image_ops::decode(&picture).unwrap();
+    let jpeg = scap::image_ops::jpeg_encode(&frame, 40).unwrap();
+    let applied = api.call_bytes("capture/compress/apply", &json!({ "id": id, "mode": "replace", "format": "jpg" }), &jpeg);
+    assert_eq!(applied["code"], json!(0), "{}", applied["message"]);
+    let jpg_path = png_path.with_extension("jpg");
+    assert!(jpg_path.is_file() && !png_path.exists());
+    assert_eq!(std::fs::read(&jpg_path).unwrap(), jpeg);
+    let now = tab(&applied["data"], &id);
+    assert_eq!(now["saved"]["path"], json!(jpg_path.to_string_lossy()));
+    assert_eq!((now["isDirty"].clone(), now["annotationList"].clone()), (json!(false), json!([])));
+
+    // as a new image: beside it, under a free name, a tab of its own bound to it
+    let webp = scap::image_ops::webp_encode(&frame).unwrap();
+    let made = api.call_bytes("capture/compress/apply", &json!({ "id": id, "mode": "new", "format": "webp", "suffix": "q80" }), &webp);
+    assert_eq!(made["code"], json!(0), "{}", made["message"]);
+    let new_id = made["data"]["id"].as_str().unwrap().to_string();
+    assert_ne!(new_id, id);
+    let webp_path = save_dir.join(format!("{}_q80.webp", now["name"].as_str().unwrap()));
+    assert_eq!(made["data"]["path"], json!(webp_path.to_string_lossy()));
+    assert_eq!(tab(&made["data"], &new_id)["saved"]["path"], json!(webp_path.to_string_lossy()));
+    assert_eq!(made["data"]["session"]["activeId"], json!(new_id));
+
+    // in place over another file of that name: refused, nothing written over
+    std::fs::write(&png_path, b"another").unwrap();
+    let refused_answer = api.call_bytes("capture/compress/apply", &json!({ "id": id, "mode": "replace", "format": "png" }), &fewer);
+    assert_eq!(refused_answer["code"], json!(-3));
+    assert_eq!(std::fs::read(&png_path).unwrap(), b"another");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_whiteboard_is_a_new_tab_of_one_color_and_its_size_is_kept_within_bounds() {
+    let dir = data_dir("whiteboard");
+    let api = Api::open(&dir).unwrap();
+    let made = ask(&api, "capture/blank", json!({ "width": 1280, "height": 720, "color": "#1e1e1e", "grid": "dots", "gridSize": 32 }));
+    let id = made["id"].as_str().unwrap();
+    let tab = &made["session"]["tabList"][0];
+    assert_eq!((tab["width"].as_u64(), tab["height"].as_u64(), tab["mode"].as_str()), (Some(1280), Some(720), Some("whiteboard")));
+    assert_eq!(made["session"]["activeId"], json!(id));
+    assert_eq!(tab["isDirty"], json!(true));
+    match api.file_get(&format!("capture/{id}/head")).unwrap() {
+        FileGot::Path(_, file) => {
+            let frame = scap::image_ops::decode(&std::fs::read(file).unwrap()).unwrap();
+            // the ground, and a dot of the grid lighter than it
+            assert_eq!(&frame.bgra[..4], &[0x1e, 0x1e, 0x1e, 255]);
+            let at = (16 * 1280 + 16) * 4;
+            assert!(frame.bgra[at] > 0x1e);
+        }
+        FileGot::Bytes(..) => panic!("an image is a file"),
+    }
+    assert_eq!(refused(&api, "capture/blank", json!({ "width": 8, "height": 720 })), -1);
+    assert_eq!(refused(&api, "capture/blank", json!({ "width": 16384, "height": 16384 })), -1);
+    assert_eq!(refused(&api, "capture/blank", json!({ "width": 100, "height": 100, "color": "red" })), -1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

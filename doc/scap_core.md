@@ -6,7 +6,7 @@ Screen Capture takes pictures and videos of the screen. A key of the whole syste
 
 ```text
 a key of the system ──► the screens frozen ──► a rectangle chosen ──► a capture ──► a tab of the editor
- (alt+q, anywhere)       (one window a screen)                          │             cut, scaled, drawn over
+ (alt+q, anywhere)       (one window over all)                          │             cut, scaled, drawn over
                                                                         │             copied, saved as png / jpg
                                                                         ▼
                                               kept as items of a frontend object of the workspace
@@ -48,7 +48,52 @@ videoEdit: { startMs, endMs, isLossless, isSoundRemoved }  # of a recording: wha
 - **Whether it holds something no file holds** (`isDirty`, the red ◆ on its tab and before its path in the status bar) is said, never kept: the picture was never saved, what it looks like now (`stamp`: the version of its image and what is drawn over it) is not what was saved, or its file is deleted or gone (`isFileFound`, read whenever the session is read).
 - <a id="forget"></a>**Forget** (`capture/forget`) ends what binds a capture to its file, the file left as it is: a picture is bound to no file from then on (its image kept, it holds what no file holds: Save asks where); a recording, which the app keeps nothing of but its file, leaves the app with what was kept of it (its edit).
 - **A file opened is that file**: its name is the file's, and Save writes it back where it is.
+- <a id="renaming"></a>**Renamed, a capture renames its file** (*Rename* on the right click of its tab, *Tab › Rename*, `F2`, a double click on its tab; `capture/name/set`): the name is typed on its tab, and the file it is bound to (saved to, opened from, a recording's video) takes the new name in the same folder, its extension kept (an extension typed with the name, `.png`, is that extension). **A name another file of that folder has is refused, never given `_2` nor written over**: the person chose it, and the tab keeps its name. Its file deleted or gone, a picture is written again under the new name by Save; a recording, whose file the app never writes, keeps saying where its file was. A capture bound to no file is only renamed: Save writes the new name. What cannot be in a file name becomes `_`, as in [the pattern](#the-file-name-format).
 - <a id="deleting-the-file"></a>**The file of a capture is deleted, the capture stays** (*Delete the saved file*, `capture/file/delete`): while it is saved and its file is there, the file goes to the Recycle Bin (on Windows; removed on the stand-in platforms) and the capture stays a tab, its image and what is drawn over it kept, no longer saved, remembering where its file was (`deleted`). Its file gone, it holds what no file holds (◆); Save writes the file again where it was. **To forget a capture too**, its tab is closed and not reopened: what falls off the closed tabs is removed for good. A recording's file is deleted the same way; the app keeps no copy of a video, so its tab then only says where the file was.
+
+<a id="a-whiteboard"></a>
+
+## A whiteboard
+
+**A new picture of one color to draw on** (*File › New whiteboard…*, *Whiteboard* of the toolbar, the empty editor, `mod+n`; `file/new`, `capture/blank`): a capture of mode `whiteboard`, a tab like any other (drawn over, saved, sent, compressed), opened with its whole picture in sight and the pen in hand. Its size is typed, or taken from the usual ones: the screen (the primary one), Full HD, HD, QHD, 4K, a square, A4 standing or lying as printed at 150 dpi, the size of the tab shown; 16 to 16384 pixels a side, 64 million at most. Its ground is a color (white, paper, grey, dark, a chalkboard's green, a blueprint's blue, any other), with a grid of dots or lines when asked, a spacing apart, a little darker than a light ground or lighter than a dark one; the grid is part of the picture. On a dark ground a black pen is made white.
+
+<a id="compressed"></a>
+
+## Compressed
+
+**A picture is made smaller and looked at closely before it is saved** (*View › Compress the picture*, *Compress* of the toolbar; `view/compress`): a mode of the tab, as *Draw* is. The picture as it is seen (its image with what is drawn over it) is made smaller in one of three ways, each at several levels, with its pixels at a scale (100 %, 75 %, 67 %, 50 %, 33 %, 25 %) or whole:
+
+| way | levels | what it does | made by |
+| --- | --- | --- | --- |
+| **JPEG** | quality 95 … 20, any 1–100 typed | small for photographs; low, the edges of letters get fuzzy | the page (the browser's encoder) |
+| **WebP** | quality 95 … 20, any 1–100 typed | often smaller than JPEG at the same look; some older programs do not open it | the page |
+| **PNG, fewer colors** | all colors, 256 … 8, any 2–256 typed | nothing lost but colors: its own colors when it has no more, else as many learnt from it, never dithered; often the smallest for screenshots of text and windows, which stay sharp; gradients band | the core (`image/encode`) |
+
+- Each candidate says its size and how much of the original it is: of the capture's file when it is saved and unchanged, else of the picture as a PNG of all its colors.
+- **The bytes looked at are the bytes saved**: nothing is encoded again when it is saved.
+- **Save in place**: the capture's file is that file, in its folder under its name; **another format changes its extension** (`name.png` becomes `name.jpg`) and the old file goes to the Recycle Bin; another file of the new name there is never written over (refused: save as a new image instead). Never saved, it goes into the save folder. The capture's image becomes those pixels (what was drawn over it is in them now): one step to undo, its file staying as written.
+- **Save as a new image**: written where a person chooses (beside the capture's file at first, as `name_q60.jpg`, `name_64c.png`, `name_q80_50pct.webp`), and opened as a tab of its own, bound to it.
+- **A WebP is opened as a tab** as any picture is; Save writes a .webp of a tab back with nothing lost (`image_ops::webp_encode`; the one with loss is the compress mode's).
+
+<a id="sent-to-a-folder"></a>
+
+## Sent to a folder
+
+**Captures are sent to a folder a person finds by its name** (moved or copied there; *File › Send to a folder…*, *Send to* of the toolbar, the right click on a tab, the rows selected in [the table of captures](scap_impl_ui.md#the-table-of-captures); `file/send`). The folder is **found through File Search**, another program of the same person, which keeps the names of their drives' files and folders current ([below](#another-program-file-search)), or **gone to through the folders** (a new one made where one is) from the places a person starts from (the folders sent to lately, the save folder, the usual folders of the account, the drives), and from any folder found.
+
+| the capture | Move | Copy |
+| --- | --- | --- |
+| saved, its file there | the file goes there (onto another drive: copied, then taken away); the capture is bound to it where it went | a copy of the file is put there; the capture stays bound to its own file |
+| a picture changed since it was saved | the same, the file there being the picture as it is seen now | the picture as it is seen now is written there |
+| a picture never saved (or its file deleted, gone) | written there, and bound to it (as Save would) | the same |
+| a recording whose file is gone | cannot be sent: said why | |
+
+- **A file of the same name there is never written over unasked**: the pairs are shown side by side (what comes, what is there: a picture of each, its size, when it changed) and a person chooses for each, or for all: **replace** (the file there goes to the Recycle Bin), **keep both** (the capture is put there under the first free name, `name_2`; moved, its tab takes that name), or **skip**. Keep both is chosen until a person says otherwise: nothing is lost, nothing left out.
+- A capture already in that folder, or whose name there is a folder's, is not sent, and is said so; the others go on.
+- The folders sent to lately are kept with the session (`folderRecentList`, twelve), the newest first.
+- How it was done is said once: how many were moved, copied, saved there, skipped, and the first that failed, with *Show in folder*.
+
+<a id="another-program-file-search"></a>**Another program: File Search.** Screen Capture finds a folder by its name by asking File Search (`2026/rust-apps/file-search`), never by reading the drives itself. **The two find each other as every program of rust-apps does** (rust-common's `common-local-service`): the program serving takes a free port of the loopback and a token, and writes both, while it runs, into a file of the person's own folder named by it (`FileSearch/api.json`); the program asking reads that file and asks with the token. No port is set in either, none collides, another person of the machine cannot read the token. **Depended on by name, its absence tolerated**: File Search not running, its programs' search turned off, or not answering, the folder is still gone to through the folders, and the dialog says why the search is out of reach; where File Search ran from (in its discovery file) is remembered with the session (`fileSearchExe`), so *Start File Search* starts it (minimized, as its own command line does).
 
 ## The session
 
@@ -154,7 +199,7 @@ pictureHash: sha256:…                    # of the pixels saved (RGB)
 
 ## A file opened
 
-*File › Open* and a file dropped on the editor's window (any number at once) do the same (`capture/open`): **a file a tab already holds** (saved to it, or opened from it) **shows that tab**, and a closed tab holding it is reopened; **a file that is no picture the app opens (PNG, JPEG, BMP), or is broken, makes no tab** and is said; a PNG keeping a drawing opens as it ([above](#a-drawing-kept-in-its-file)); anything else is a new tab bound to the file.
+*File › Open* and a file dropped on the editor's window (any number at once) do the same (`capture/open`): **a file a tab already holds** (saved to it, or opened from it) **shows that tab**, and a closed tab holding it is reopened; **a file that is no picture the app opens (PNG, JPEG, WebP, BMP), or is broken, makes no tab** and is said; a PNG keeping a drawing opens as it ([above](#a-drawing-kept-in-its-file)); anything else is a new tab bound to the file.
 
 <a id="the-data-folder"></a>
 

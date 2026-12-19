@@ -7,6 +7,8 @@
 //! name_format   the format of the name a capture is saved under, in a zone
 //! hotkey        keyboard maps in react-doc's grammar; which bindings are system-wide
 //! settings_file what a person set, written into a file and read back by any later version
+//! folder        the folders a capture is sent to: gone through, the places a person starts from
+//! file_search   a folder found by its name through File Search, another program (its local api)
 //! ```
 
 pub mod api;
@@ -16,6 +18,8 @@ pub mod config;
 pub mod data_dir;
 pub mod edit_file;
 pub mod error;
+pub mod file_search;
+pub mod folder;
 pub mod hotkey;
 pub mod image_ops;
 pub mod name_format;

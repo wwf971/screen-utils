@@ -5,8 +5,8 @@
 import { call, isWindow, windowInvoke } from './api.js';
 import { t } from './i18n.js';
 import {
-  copy, crop, cut, deselect, editorKeptToggle, fileDelete, fileOpen, forget, tabRelease, videoEditToggle, paste, redo, reveal, run, save, saveAll, sessionSet, settingsExport, settingsImportRead, shapeDelete, store, tabClose, tabCloseAll, tabCloseOthers,
-  tabRestore, tabStep, toolSet, undo, zoomSet, zoomStep,
+  copy, crop, cut, deselect, editorKeptToggle, fileDelete, fileOpen, forget, tabRelease, videoEditToggle, paste, redo, reveal, run, save, saveAll, selectionAct, sendAsk, sendIdList, sessionSet, tableToggle, compressToggle, pressModeToggle, settingsExport, settingsImportRead, shapeDelete, store, tabClose, tabCloseAll, tabCloseOthers,
+  tabRenameAsk, tabRestore, tabStep, toolSet, undo, zoomSet, zoomStep,
 } from './store.js';
 
 // what the window runs itself, whatever program has the focus
@@ -33,10 +33,14 @@ export function commandRun(api, params = {}) {
   const active = store.active;
   switch (api) {
     case 'file/open': return fileOpen();
+    case 'file/new': store.dialog = { kind: 'whiteboard' }; return undefined;
     case 'file/save': return save();
     case 'file/saveAs': return save(undefined, { isAs: true });
     case 'file/saveAll': return saveAll();
     case 'file/reveal': return reveal();
+    case 'file/send': return sendAsk();
+    case 'view/table': return tableToggle();
+    case 'view/compress': return compressToggle();
     case 'file/delete': return fileDelete();
     case 'file/forget': return forget();
     case 'capture/editorKept': return editorKeptToggle();
@@ -49,11 +53,15 @@ export function commandRun(api, params = {}) {
     case 'edit/delete': return shapeDelete();
     case 'edit/deselect': return deselect();
     case 'edit/crop': return crop();
+    // what is done to the rectangle selected: a shape made over it
+    case 'edit/mosaic': case 'edit/cover': case 'edit/frame': case 'edit/highlight': return selectionAct(api.slice('edit/'.length));
     case 'edit/resize': store.dialog = { kind: 'resize' }; return undefined;
+    case 'edit/pressMode': return pressModeToggle();
     case 'tab/close': return active ? tabClose(active.id) : undefined;
     case 'tab/closeOthers': return active ? tabCloseOthers(active.id) : undefined;
     case 'tab/closeAll': return tabCloseAll();
     case 'tab/release': return active ? tabRelease(active.id) : undefined;
+    case 'tab/rename': return tabRenameAsk();
     case 'tab/trash': store.dialog = { kind: 'trash' }; return undefined;
     case 'tab/restore': return tabRestore();
     case 'tab/next': return tabStep(1);
@@ -67,7 +75,8 @@ export function commandRun(api, params = {}) {
     case 'settings/import': return settingsImportRead();
     default:
       if (api.startsWith('tool/')) {
-        // Escape first lets go of what is selected, then of the tool in hand
+        // Escape first leaves the compress mode, lets go of what is selected, then of the tool in hand
+        if (api === 'tool/select' && store.isCompressShown) return compressToggle();
         if (api === 'tool/select' && (store.shapeIdSelectedList.length || store.selection)) {
           deselect();
           return undefined;
@@ -108,10 +117,13 @@ export function commandWhyNot(api) {
     case 'file/saveAs': case 'edit/copy': case 'edit/resize': case 'view/zoomIn': case 'view/zoomOut': case 'view/zoomActual': case 'view/zoomFit': return needImage();
     case 'file/saveAll': return store.session.tabList.some((tab) => tab.isDirty) ? '' : t('Every capture is saved.');
     case 'file/reveal': return !active ? t('No capture is open.') : !active.saved?.path ? t('It is not saved yet.') : '';
-    case 'edit/crop': return needImage() || (!store.selection ? t('Drag a rectangle over the image with Select first.') : '');
+    case 'file/send': return sendIdList().length ? '' : store.isTableShown ? t('Select captures in the table first.') : t('No capture is open.');
+    case 'view/table': return store.session.tabList.length || store.isTableShown ? '' : t('No capture is open.');
+    case 'view/compress': return store.isCompressShown ? '' : needImage();
+    case 'edit/crop': case 'edit/mosaic': case 'edit/cover': case 'edit/frame': case 'edit/highlight': return needImage() || (!store.selection ? t('Drag a rectangle over the image with Select first.') : '');
     case 'edit/delete': case 'edit/cut': return needImage() || (!store.shapeIdSelectedList.length ? t('Nothing drawn is selected.') : '');
     case 'edit/deselect': return store.shapeIdSelectedList.length || store.selection ? '' : t('Nothing is selected.');
-    case 'tab/close': case 'tab/closeAll': case 'tab/release': return active ? '' : t('No capture is open.');
+    case 'tab/close': case 'tab/closeAll': case 'tab/release': case 'tab/rename': return active ? '' : t('No capture is open.');
     case 'tab/closeOthers': return store.session.tabList.length > 1 ? '' : t('There is no other tab.');
     case 'tab/next': case 'tab/previous': return store.session.tabList.length > 1 ? '' : t('There is no other tab.');
     case 'tab/restore': return store.session.closedList.length ? '' : t('No closed tab is left to reopen.');

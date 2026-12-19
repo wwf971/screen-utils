@@ -12,7 +12,9 @@
 //             line              → lines
 //             arrow             → lines, and an arrow for the rest that still holds the head
 //             rect, ellipse     → pens (their outline, no longer closed)
-//             text, highlight   not lines: left as they are (isWholePassed says the eraser passed one)
+//             lasso             → pens (open: its line; closed: its outline, no longer closed)
+//             text, highlight, a filled area (a rectangle, an ellipse, a closed lasso showing its fill)
+//                               not lines: left as they are (isWholePassed says the eraser passed one)
 //
 // A line is cut across its whole width wherever the eraser touches it: its middle line is cut where it
 // comes nearer to the way of the eraser than the radius and half its own width, so the round end of
@@ -20,7 +22,7 @@
 //
 // A list no shape of which was touched is answered as it is (the same array), and a shape not touched
 // is the same object in the list answered: who draws the list sees what changed by comparing them.
-import { arrowHead, rectNormal, shapeBounds } from './shape.js';
+import { arrowHead, rectNormal, shapeBounds, shapeFillShown } from './shape.js';
 
 const TINY = 1e-9;
 // how near an end of a line a cut counts as that end
@@ -165,9 +167,10 @@ function polygonTouches(cornerList, capsule, r) {
 
 const cornerListOf = ({ x, y, w, h }) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
 
-// the outline of a rectangle or an ellipse as a closed line. An ellipse in as many straight stretches
-// as keep them within a tenth of a pixel of it.
+// the outline of a rectangle, an ellipse or a closed lasso as a closed line. An ellipse in as many
+// straight stretches as keep them within a tenth of a pixel of it.
 function ringOf(shape) {
+  if (shape.kind === 'lasso') return [...shape.pointList, shape.pointList[0]];
   const { x, y, w, h } = rectNormal(shape);
   if (shape.kind === 'rect') return [...cornerListOf({ x, y, w, h }), [x, y]];
   const rx = w / 2;
@@ -206,10 +209,16 @@ function inkBoxOf(shape) {
 
 // ---- a shape erased ------------------------------------------------------------------------------
 
+// a shape that is no line to cut: a text, a highlighted area, an area showing its fill
+const isArea = (shape) => shape.kind === 'text' || shape.kind === 'highlight' || shapeFillShown(shape);
+
 // whether the eraser touches what a shape draws
 function shapeTouches(shape, capsule, radius) {
   const reach = radius + (shape.width ?? 1) / 2;
-  if (shape.kind === 'pen') return polylineCut(shape.pointList, capsule, reach, true);
+  // a filled area: anywhere inside it, or its line
+  if (shapeFillShown(shape)) return polygonTouches(ringOf(shape).slice(0, -1), capsule, radius) || polylineCut(ringOf(shape), capsule, reach, true);
+  if (shape.kind === 'pen' || (shape.kind === 'lasso' && !shape.isClosed)) return polylineCut(shape.pointList, capsule, reach, true);
+  if (shape.kind === 'lasso') return polylineCut(ringOf(shape), capsule, reach, true);
   if (shape.kind === 'line') return polylineCut([[shape.x1, shape.y1], [shape.x2, shape.y2]], capsule, reach, true);
   if (shape.kind === 'rect' || shape.kind === 'ellipse') return polylineCut(ringOf(shape), capsule, reach, true);
   if (shape.kind === 'arrow') {
@@ -227,17 +236,19 @@ function shapeCut(shape, capsule, radius, idNew) {
   const reach = radius + width / 2;
   const isWorth = (pointList) => lengthOf(pointList) >= Math.max(1, width);
   // what is left of a pen drawn by hand is drawn as it was, a curve
-  const pen = (pointList) => ({ kind: 'pen', pointList: pointList.map(([x, y]) => [round(x), round(y)]), color: shape.color, width: shape.width, ...(shape.isSmooth ? { isSmooth: true } : {}) });
+  const pen = (pointList) => ({ kind: 'pen', pointList: pointList.map(([x, y]) => [round(x), round(y)]), color: shape.color, width: shape.width, ...(shape.isSmooth ? { isSmooth: true } : {}), ...(shape.mosaicSize !== undefined ? { mosaicSize: shape.mosaicSize } : {}) });
   const line = (pointList) => {
     const [from, to] = [pointList[0], pointList[pointList.length - 1]];
-    return { kind: 'line', x1: round(from[0]), y1: round(from[1]), x2: round(to[0]), y2: round(to[1]), color: shape.color, width: shape.width };
+    return { kind: 'line', x1: round(from[0]), y1: round(from[1]), x2: round(to[0]), y2: round(to[1]), color: shape.color, width: shape.width, ...(shape.mosaicSize !== undefined ? { mosaicSize: shape.mosaicSize } : {}) };
   };
   let restList = null;
   if (shape.kind === 'pen') {
     restList = polylineCut(shape.pointList, capsule, reach)?.filter((piece) => isWorth(piece.pointList)).map((piece) => pen(piece.pointList));
   } else if (shape.kind === 'line') {
     restList = polylineCut([[shape.x1, shape.y1], [shape.x2, shape.y2]], capsule, reach)?.filter((piece) => isWorth(piece.pointList)).map((piece) => line(piece.pointList));
-  } else if (shape.kind === 'rect' || shape.kind === 'ellipse') {
+  } else if (shape.kind === 'lasso' && !shape.isClosed) {
+    restList = polylineCut(shape.pointList, capsule, reach)?.filter((piece) => isWorth(piece.pointList)).map((piece) => pen(piece.pointList));
+  } else if (shape.kind === 'rect' || shape.kind === 'ellipse' || shape.kind === 'lasso') {
     restList = ringCut(ringOf(shape), capsule, reach)?.filter((piece) => isWorth(piece.pointList)).map((piece) => pen(piece.pointList));
   } else if (shape.kind === 'arrow') {
     // the head is one thing: touched, it is gone, and what is left of the arrow are lines; not touched,
@@ -263,7 +274,7 @@ function shapeCut(shape, capsule, radius, idNew) {
 
 // The shapes after the eraser, of a size (its diameter, in the pixels of the image), went from one
 // place to another ({ x, y }; the same place: a press). isWholePassed: in the mode part, the eraser
-// passed over a text or a highlighted area, which it leaves as it is.
+// passed over a text, a highlighted area or a filled area, which it leaves as it is.
 export function eraseStep(shapeList, from, to, { size, mode, idNew }) {
   const capsule = capsuleMake(from, to);
   const radius = size / 2;
@@ -279,7 +290,7 @@ export function eraseStep(shapeList, from, to, { size, mode, idNew }) {
     let restList = null;
     if (box.x0 <= x1 && box.x1 >= x0 && box.y0 <= y1 && box.y1 >= y0) {
       if (mode === 'shape') restList = shapeTouches(shape, capsule, radius) ? [] : null;
-      else if (shape.kind === 'text' || shape.kind === 'highlight') isWholePassed = isWholePassed || shapeTouches(shape, capsule, radius);
+      else if (isArea(shape)) isWholePassed = isWholePassed || shapeTouches(shape, capsule, radius);
       else restList = shapeCut(shape, capsule, radius, idNew);
     }
     if (restList) {

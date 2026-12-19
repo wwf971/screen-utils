@@ -13,7 +13,11 @@ gif = "0.13"
 mp4 = "0.14"
 # react-doc's local backend in Rust: the files of its asset layer (store.rs)
 react-doc-core = { path = "../../../../react-doc-apps/react-doc-core-rust/core" }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+# a picture made smaller by fewer colors (image_ops::png_palette_encode): the colors learnt (NeuQuant), the
+# PNG of a palette and its indices packed as few bits as it needs
+color_quant = "1.1"
+png = "0.18"
 # the drawing of a capture kept in the PNG it is saved as (edit_file.rs): the picture it was drawn over,
 # the hash of the picture saved
 base64 = "0.23"
@@ -25,6 +29,8 @@ common-system = { path = "../../../rust-common/system" }
 common-data-folder = { path = "../../../rust-common/data-folder" }
 common-time-pattern = { path = "../../../rust-common/time-pattern" }
 common-png-text = { path = "../../../rust-common/png-text" }
+# another program of rust-apps asked through its local api: File Search finds a folder by its name (file_search.rs)
+common-local-service = { path = "../../../rust-common/local-service" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
@@ -44,6 +50,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Storage_FileSystem",
 ] }
 
 [features]

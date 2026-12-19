@@ -29,7 +29,7 @@ The real screens are read on Windows. On macOS and Linux a stand-in screen is dr
 
 ```text
 core/                 the crate scap: every capability as an api; a command line (src/bin/scap.rs)
-app/src-tauri/        the windows (Tauri): editor, screen overlays, recording bar, tray, system-wide keys
+app/src-tauri/        the windows (Tauri): editor, the overlay over every screen, recording bar, tray, system-wide keys
 app/frontend/         the pages (React, Material UI)
 react-doc-package/    the package declaring the type of what is kept
 doc/                  the model, the implementation of each layer, what is not built yet

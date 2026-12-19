@@ -544,6 +544,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "common-clipboard"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "clipboard-win",
+ "common-error",
+ "common-png-text",
+]
+
+[[package]]
 name = "common-data-folder"
 version = "0.1.0"
 dependencies = [
@@ -556,6 +566,15 @@ dependencies = [
 [[package]]
 name = "common-error"
 version = "0.1.0"
+
+[[package]]
+name = "common-local-service"
+version = "0.1.0"
+dependencies = [
+ "common-error",
+ "serde_json",
+ "tiny_http",
+]
 
 [[package]]
 name = "common-png-text"
@@ -571,6 +590,7 @@ name = "common-system"
 version = "0.1.0"
 dependencies = [
  "common-error",
+ "png",
  "windows",
 ]
 
@@ -1863,12 +1883,23 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -3193,8 +3224,10 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "color_quant",
  "common-data-folder",
  "common-error",
+ "common-local-service",
  "common-png-text",
  "common-system",
  "common-time-pattern",
@@ -3202,6 +3235,7 @@ dependencies = [
  "gif",
  "image",
  "mp4",
+ "png",
  "react-doc-core",
  "serde",
  "serde_json",
@@ -3272,7 +3306,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "screen-capture"
 version = "0.1.0"
 dependencies = [
- "arboard",
+ "clipboard-win",
+ "common-clipboard",
+ "common-png-text",
  "scap",
  "serde_json",
  "tauri",

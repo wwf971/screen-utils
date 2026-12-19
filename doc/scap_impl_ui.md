@@ -14,10 +14,10 @@ The window of a classic desktop program, every line of it a general component of
 ┌ MenuBar ──────────────────────────────────────────────────────────────┐
 │ File  Capture  Edit  View  Tab   ↶ ↷                      文A English ⌄│   every entry a command, its key at its right; the language
 ├ ToolRibbon ───────────────────────────────────────────────────────────┤
-│ Open  Save▾ │ Rectangle▾  Record │ Zoom in  Zoom out  100%▾ │ Draw    │   an icon over its word; what finds no room: »
-│ Resize  Crop │ Copy  Paste │ Settings                                 │
+│ Open  Save▾  Send to │ Rectangle▾  Record │ Zoom in  Zoom out  Table  100%▾ │ Draw │   an icon over its word; what finds no room: »
+│ Resize  Crop  Mosaic▾ │ Copy  Paste │ Settings                        │
 ├ the tools of drawing (while Draw is on) ──────────────────────────────┤
-│ ↖ □ ○ ─ ↗ ✎ ▬ T ◇ │ colors │ line width │ text size [Outlined|Plain] │   the eraser in hand: what it removes, its size
+│ ↖ □ ○ ─ ↗ ✎ ◌ ▬ T ◇ │ colors ▦ ⊘ │ Fill▾ │ line width │ mosaic size │ … │   the eraser in hand: what it removes, its size
 ├ TabStrip ─────────────────────────────────────────────────────────────┤
 │ ◆ 20261212_02252200+09 ×  │  20261212_02260311+09 ×  │ …        ◀ ▶   │   ◆: it holds something no file holds
 ├ the place of the tab shown ───────────────────────────────────────────┤
@@ -27,10 +27,11 @@ The window of a classic desktop program, every line of it a general component of
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
+- **The drawing bar and the bar of the compress mode wrap**: too narrow a window, they go on to a second line (and more) instead of scrolling sideways, breaking between groups (the tools; what a press on a drawing does; the colors and the fill; a word and its field) and never inside one.
 - **The language** is the kit's `LanguageButton` at the right end of the menu bar (English, 简体中文, 日本語, the one shown ticked): a choice is the setting `app.language`, written at once. The settings say it too, with *System* beside them.
 - **A control is a command** (`src/command.js`, [scap_impl_hotkey.md](scap_impl_hotkey.md#commands)): an entry of a menu and a button of the toolbar name one, show the key bound to it now, and are greyed out with the reason while it cannot be run (`commandWhyNot`).
-- **A tab** is named by its capture (the name it is saved under), marked while it holds something no file holds, closed by its cross or the middle button, dragged to another place, with a menu on a right click (close it, the others, all; reopen the closed tab; show its file). *Tab › Closed tabs* lists what can still be reopened, by name.
-- <a id="the-menu-of-a-capture"></a>**A right click on a tab, its image or its video opens the menu of the capture** (`menuEntryList`): on the image, Copy and Paste first; then Save, Save as, Show in folder, Copy the path, *Delete the saved file*; then Close, *Release*, close the others, all; reopen a closed tab, the trash. An entry that cannot be used now is greyed and says why under the pointer. **The browser's own menu** (back, reload, save as, print) never opens: the page takes the right click everywhere but where something is typed.
+- **A tab** is named by its capture (the name it is saved under), marked while it holds something no file holds, closed by its cross or the middle button, dragged to another place, with a menu on a right click (rename it; close it, the others, all; reopen the closed tab; show its file). **Its name is typed on the tab itself** (*Rename* of its menu, *Tab › Rename*, `F2`, a double click on it: the kit's `TabStrip` `onRename` / `renameAskId`, its field the kit's `RenameField`): Enter or leaving the field renames the capture and its file ([scap_core.md](scap_core.md#renaming)), Escape gives it up; refused (a file of that name is there), the tab takes its name back and the line at the bottom says why. *Tab › Closed tabs* lists what can still be reopened, by name.
+- <a id="the-menu-of-a-capture"></a>**A right click on a tab, its image or its video opens the menu of the capture** (`menuEntryList`): on the image, Copy and Paste first; then Save, Save as, *Rename*, Show in folder, Copy the path, *Delete the saved file*; then Close, *Release*, close the others, all; reopen a closed tab, the trash. An entry that cannot be used now is greyed and says why under the pointer. **The browser's own menu** (back, reload, save as, print) never opens: the page takes the right click everywhere but where something is typed.
 - **The trashbin** (`TrashDialog`, *Trashbin* of the toolbar, *Tab › Trashbin…*, the line after a release): each capture with its picture, its name and size, when it was released, how long it still waits; *Restore*, *Delete for good*; *Empty the trashbin* asks first ([scap_core.md](scap_core.md#release-and-the-trash)).
 - **The data folder** (`DataDirDialog`, the settings): a questionnaire of four steps, the folder typed or chosen and read as it will be (what it holds said), what it starts with, what becomes of the data left, what will be done; the last step is the window's, greyed in a browser with why ([scap_core.md](scap_core.md#the-data-folder)).
 - **The status bar** says which tab of how many, the size of the image, the zoom, the rectangle selected, a recording going, where the capture was saved (a press shows the file in its folder), when it was taken, with its zone.
@@ -47,9 +48,10 @@ The window of a classic desktop program, every line of it a general component of
 | tool | on the image |
 | --- | --- |
 | Select | a drag selects a rectangle (cut to it, copy it); a drag inside it moves it, its eight handles resize it; a press on a shape selects it ([Shapes selected](#shapes-selected)); Delete removes what is selected; Escape, Ctrl+D let go |
-| Rectangle, Ellipse, Line, Arrow, Pen, Highlighter | a drag draws it, in the color and the width of the bar; Shift keeps a rectangle square and a line at a step of 45°. In everyday editing a press on a shape selects it instead. **Draw turned on puts the pen in hand**; turned off, Select |
+| Rectangle, Ellipse, Line, Arrow, Pen, Highlighter | a drag draws it, in the color and the width of the bar, a rectangle and an ellipse with its fill ([Fills and mosaics](#fills-and-mosaics)); Shift keeps a rectangle square and a line at a step of 45°. In everyday editing a press on a shape selects it instead. **Draw turned on puts the pen in hand**; turned off, Select |
+| Lasso | **a shape of any outline drawn by hand** (`lasso`: its points kept as a pen's). Its start is marked by a ring while it is drawn; once the line went away and comes back nearer than 24 page pixels the ring fills, and **nearer than 8 it is closed there and then**, the drawing done: an area, showing its fill. **Let go anywhere else, it stays an open line**, keeping the fill of the bar without showing it. A lasso of no line is followed by a dashed line while it is drawn; let go open, it would show nothing, so it is not kept and the line at the bottom says how to close it |
 | Pen | **a line drawn by hand is a smooth curve** (`isSmooth`, `pathOf`): every place the pointer was at is read (the coalesced events of a move), kept to a tenth of a pixel, never rounded to whole pixels, those less than a pixel of the screen from the last one left out (the jitter of a hand), and drawn as a curve through the middles of its stretches. What the eraser leaves of it is a curve too; what it leaves of a rectangle or an ellipse keeps straight stretches and its corners |
-| Text | a press opens a field where the text will stand, drawn as it will be (its style, its fonts): Enter keeps it, Shift+Enter breaks the line, Escape drops it. **Outlined** (the default: a wide white edge and a soft shadow, read over any picture) or **Plain**. **A double click on a text types it again** where it stands, in its own size and style (emptied, it is removed) |
+| Text | a press opens a field where the text will stand, drawn as it will be (its style, its fonts): **Enter or Escape keeps it** (Escape leaves the typing; it never drops what was typed), Shift+Enter breaks the line; a text emptied is not kept. **Outlined** (the default: a wide white edge and a soft shadow, read over any picture) or **Plain**. **A double click on a text types it again** where it stands, in its own size and style (emptied, it is removed) |
 | Eraser | a drag erases what it passes over, a circle of its size under the pointer: a line cut where it passes, or a shape whole ([The eraser](#the-eraser)); Escape while it is dragged keeps nothing of the drag |
 
 <a id="what-is-drawn-over-an-image"></a>**What is drawn over an image** (`src/draw/shape.js`, pure) is a list of shapes in the pixels of the image, kept with the capture until made part of it. **One function draws a shape for the page and for the picture that is saved** (`shapeSvg`): the picture (`picture` of the store) is the image with the SVG of its shapes drawn over it on a canvas, so what is seen is what is written; its text is set in fonts of the system, named there, as a picture made of SVG loads no font of a page. A change of the shapes is seen at once and written after, in the order it happened (`annotationSet`).
@@ -62,9 +64,26 @@ The window of a classic desktop program, every line of it a general component of
 - **Delete the saved file** (*File*, the menu of *Save*, the right click on a tab) takes the file a capture was saved to away (the Recycle Bin, on Windows) and keeps the capture ([scap_core.md](scap_core.md#deleting-the-file)): the status bar says *File deleted* with where it was, the line at the bottom offers *Save it again*, and Save writes it there. Greyed out, with why, while it is not saved or its file is gone already. A recording's file too (the tab then says where it was).
 - **The toolbar's Save button asks where** (*Save as*); Save itself is Ctrl+S and the first entry of the button's menu, which also holds *Save all*, *Keep the drawing editable in saved PNGs* (checked: `save.isEditKept`, [scap_core.md](scap_core.md#a-drawing-kept-in-its-file)), *Show in folder*, *Delete the saved file* and *Forget* ([scap_core.md](scap_core.md#forget)).
 - **The trashbin is a button of the toolbar** (*Trashbin*, between Paste and Settings), the count of what waits in it on its icon (the kit's `ToolRibbon` `badge`); also *Tab › Trashbin…* and the right click on a tab.
-- **A file dropped on the window opens as a tab** (the window tells the page `scap:drop`; any number at once), as *File › Open* does ([scap_core.md](scap_core.md#a-file-opened)): a file a tab holds shows that tab, a closed one reopened; what is no PNG, JPEG or BMP, or is broken, is said and makes no tab. While files are held over the window, a dashed frame says *Let go to open as tabs*.
+- **A file dropped on the window opens as a tab** (the window tells the page `scap:drop`; any number at once), as *File › Open* does ([scap_core.md](scap_core.md#a-file-opened)): a file a tab holds shows that tab, a closed one reopened; what is no PNG, JPEG, WebP or BMP, or is broken, is said and makes no tab. While files are held over the window, a dashed frame says *Let go to open as tabs*.
 - **Keep the editor in sight while capturing** (*Capture*, the menu of the screenshot button; a command a key can run): a checked entry, the setting `capture.isWindowHidden` the other way, written at once: screenshots of the app itself.
 - **Save** writes the picture into the save folder under the name of the capture (or asks where, each time, when a person set so); **Save as…** always asks. A capture saved once goes on being saved where it is.
+
+<a id="fills-and-mosaics"></a>
+
+### Fills and mosaics
+
+**A shape has two paints, its line (`color`) and, for an area, its fill (`fill`)**, each a color or one of two that are no color: **mosaic** (the picture under it in blocks) and **none**. The bar chooses both with the kit's `ColorSwatches`: the line's swatches side by side (the colors, *Mosaic*, *No line*), the fill behind a small button (*Fill*: *No fill*, the default, the colors, *Mosaic*). What they choose applies to the shapes selected as the other styles do.
+
+| | line | fill |
+| --- | --- | --- |
+| a color | as before | a rectangle, an ellipse or a closed lasso filled with it (an open lasso keeps it, not shown) |
+| **Mosaic** | the line made of the picture's blocks: a pen of mosaic is a brush that makes coarse what it passes over | the area made of the picture's blocks |
+| **None** | only for an area showing its fill (greyed, with why, otherwise); a tool drawing no area takes the first color back | the default |
+
+- **A mosaic** is the image of the capture made coarse (`draw/mosaic.js`): each block of *Mosaic size* pixels (`mosaicSize` of the shape; 2 to 100, 12 at first; shown in the bar while a mosaic is chosen or selected) is the average of what it holds, the blocks counted from the image's top left corner, so two mosaics of one size stand on one grid. It is made of the image alone, never of other shapes. Drawn as a pattern of the SVG (`mosaicDefs`: the blocks as a PNG of one pixel a block, as large as the image, its pixels kept square), the same function for the page and for the picture saved; until the blocks are made the shape is grey. Scaled with its image (*Resize*), a mosaic keeps its coarseness over the picture.
+- A highlighter is a color seen through: no mosaic, no none (it takes yellow).
+- **What is done to the rectangle selected** (Select, a drag over the image): **the toolbar's *Mosaic*** makes a rectangle of mosaic exactly over it, no line; its menu, and *Edit › On the selection*, also *Cover the selection with the color* (a rectangle filled with the color of the bar, black when that is no color), *Frame the selection* (a rectangle around it in the color and width of the bar), *Highlight the selection*, then *Crop to the selection* and *Copy the selection*. Each is a command (`edit/mosaic`, `edit/cover`, `edit/frame`, `edit/highlight`) a key can be given; greyed, with why, while no rectangle is selected. The shape made is selected and the rectangle let go, so its mosaic size or color is changed at once.
+- **A PNG keeping its drawing keeps the picture under it** (`save.isEditKept`): saving one that holds a mosaic or a fill says that what they hide is in the file too.
 
 <a id="shapes-selected"></a>
 
@@ -79,9 +98,9 @@ The window of a classic desktop program, every line of it a general component of
 | **Lines broken** (`wrap`, the default) | on its two sides | its letters keep their size; the width of the box is where its lines break (`w` of the text: between words, before any Chinese, Japanese or Korean character; a word wider than the line stands whole on its own) |
 | **Letters scaled** (`scale`) | on its four corners, the proportions kept | its letters grow and shrink with the box, its lines breaking where they did |
 
-A text is measured as the page draws it (`textMeasureSet`: a canvas in its fonts), so its lines break at the same places on the page and in the picture saved. **What the drawing bar chooses applies to the shapes selected** (`styleApply`): their color, line width, text size, text style, shown in the bar while they are selected; a text written is made larger or smaller there too. A number dragged in the bar is one step to undo (`historyPush` with `mergeKey`: changes of one kind less than 0.7 s apart take one step's place).
+A text is measured as the page draws it (`textMeasureSet`: a canvas in its fonts), so its lines break at the same places on the page and in the picture saved. **The line width is a number with decimals** (`LINE_WIDTH` of `draw/shape.js`: 0.1 to 40, kept to two decimals as typed, 1.25; − + and a drag move it by 0.5: the kit's `NumberField` `precision` and `step`); a shape scaled with its image keeps its width to two decimals. **What the drawing bar chooses applies to the shapes selected** (`styleApply`): their color, line width, text size, text style, shown in the bar while they are selected; a text written is made larger or smaller there too. A number dragged in the bar is one step to undo (`historyPush` with `mergeKey`: changes of one kind less than 0.7 s apart take one step's place).
 
-**Which tool selects is the setting `edit.mode`:**
+**Which tool selects is the setting `edit.mode`**, switched in the drawing bar right after the tools (*Pressing a drawing*: **Selects it** | **Draws**, both in sight; `edit/pressMode` switches it by a key a person binds) as in the settings. **A press finds a drawing on it or within 5 pixels of the screen beyond its line**, whatever the zoom (the invisible line over a drawing, `hitReach` of `shapeBody`, is made of those pixels at the zoom shown):
 
 | mode | a press on a shape |
 | --- | --- |
@@ -106,8 +125,8 @@ A text is measured as the page draws it (`textMeasureSet`: a canvas in its fonts
 
 | mode | what a drag does |
 | --- | --- |
-| **Part of a line** (`part`, the default) | a line is cut where the eraser passes, and what is left of it are shapes of their own: a pen into pens, a line into lines, a rectangle or an ellipse into pens (its outline, no longer closed), an arrow into lines and an arrow for the rest that still holds the head. **A text and a highlighted area are not lines: they are left as they are**, and a drag that passed over one and erased nothing says so, with a button to the other mode |
-| **Whole shape** (`shape`) | a shape the eraser touches is removed whole, a text and a highlighted area too |
+| **Part of a line** (`part`, the default) | a line is cut where the eraser passes, and what is left of it are shapes of their own: a pen into pens, a line into lines, a rectangle, an ellipse or a lasso into pens (its outline, no longer closed), an arrow into lines and an arrow for the rest that still holds the head. **A text, a highlighted area and a filled area (a mosaic too) are not lines: they are left as they are**, and a drag that passed over one and erased nothing says so, with a button to the other mode |
+| **Whole shape** (`shape`) | a shape the eraser touches is removed whole, a text and a highlighted area too; a filled area anywhere inside it |
 
 - **What the eraser covers between two moves is a capsule** (every point no farther than its radius from the way it went, the places the pointer was at between two moves included): a fast drag leaves no gap.
 - **A line is cut across its whole width wherever the eraser touches it.** Its middle line is cut where it comes nearer to the way of the eraser than the eraser's radius and half the line's width, so the round end of what is left touches the eraser's edge and never reaches into what was erased. A rest shorter than its line is thick is dropped; the first rest keeps the id of the shape it was cut from.
@@ -115,6 +134,66 @@ A text is measured as the page draws it (`textMeasureSet`: a canvas in its fonts
 - **What is not touched costs nothing**: a shape whose rectangle (kept by the shape) the eraser is not in is skipped, a stretch of a line wholly at one side of the eraser is not looked at closer; a list no shape of which was touched is answered as it is, and a shape not touched is the same object in the list answered, so the canvas is drawn again only at a move that erased something, and then only the shapes it changed. The circle under the pointer is moved without the canvas being drawn again. `tests/erase.test.mjs` holds 2000 moves over a pen of 20000 points under a second and a half (a third of a millisecond a move on the machine it was written on).
 
 <a id="resize"></a><a id="a-recording"></a>A recording's tab (`RecordView`) plays the video where it stands and names its file (*Open*, *Show in folder*): a recording is its file, the tab changes nothing of it.
+
+<a id="a-whiteboard"></a>
+
+## A whiteboard
+
+`src/view/WhiteboardDialog.jsx` (the kit's `FormDialog`; [scap_core.md](scap_core.md#a-whiteboard)): the size taken from a list (`SelectField`: this screen, the usual sizes, the tab shown, *Its own size*) or typed (width x height, `NumberField`s; the list follows what is typed), the ground (the kit's `ColorSwatches`), the grid (None, Dots, Lines, its spacing), and a picture of what it will be beside them (its proportions, ground and grid). *Make it* makes the tab (`whiteboardMake`), greyed with why past 64 million pixels. What was chosen stays for the next one while the editor is open.
+
+<a id="compressed"></a>
+
+## Compressed
+
+`src/view/CompressView.jsx` in the place of the canvas while the mode is on (the ways and levels: `src/compress.js`, pure; the making: `src/compress-make.js`), [scap_core.md](scap_core.md#compressed):
+
+```text
+├ the bar ───────────────────────────────────────────────────────────────────────┤
+│ [JPEG|WebP|PNG, fewer colors]  Scale [100% 75% 67% 50% 33% 25%]  Quality [ 80 ]   Original: 1.2 MB (its file) · 2560 x 1440 │
+├ the strip ─────────────────────────────────────────────────────────────────────┤
+│ [Quality 95 | 420 KB | 35% of the original] [Quality 90 …] … [Quality 20 …]       │   a level typed stands among them
+├ the view ──────────────────────────────────────────────────────────────────────┤
+│ [JPEG · Quality 60 · 210 KB]  the candidate chosen, as large as the original     │   Space held: the original, same place
+├ the foot ──────────────────────────────────────────────────────────────────────┤
+│ JPEG · Quality 60 · 2560 x 1440 · 210 KB · 18% of the original  [Original] [Save in place] [Save as a new image…] [Close] │
+```
+
+- **The candidates are made one at a time, the one chosen first**, then the original's PNG when no file says its size, then the rest of the strip (`compressMakerOf`): JPEG and WebP by `canvas.toBlob` (the browser's encoders, WebView2's on Windows), a PNG of fewer colors by the core (`image/encode`, `image_ops::png_palette_encode`). A scale is drawn once by the browser's best filter and shared by every way. What was made is kept while the mode stays on the picture; a candidate not made yet says *Making…* and the view keeps the one before until it is.
+- **The view shows a candidate as large as the original** at the zoom of the tab (the zoom of the toolbar, Ctrl + the wheel; from 200 % its pixels are drawn square), so a level, a way or a scale changed shows the same place; it is dragged around. **Space held, or *Original* held, shows the original there**; ← → the level before and after.
+- *Save in place* says under the pointer what it will do (written over, or `name.png` becoming `name.jpg` and the old file into the Recycle Bin); greyed with why while the candidate is being made. *Save as a new image…* asks where (beside the capture's file, `name_{level}.{ext}`). Either leaves the mode, said at the bottom with *Show in folder*. Escape (and *Close*, the button again) leaves it too; a tool taken puts the canvas back.
+
+<a id="sent-to-a-folder"></a>
+
+## Sent to a folder
+
+`src/view/SendDialog.jsx` ([scap_core.md](scap_core.md#sent-to-a-folder)): the captures sent to a folder (moved or copied there), a questionnaire of the kit (`StepDialog`) of one step, or two when files of the same name are there.
+
+```text
+┌ Send to a folder ─────────────────────────────────────────────────────┐
+│ ▬▬▬▬▬▬▬▬▬ 1 Where ▬▬▬▬▬▬▬▬▬   2 Same names (only when there are)       │
+│ Where should 20261216_02252200+09 be sent?                            │
+│ [Move|Copy]  its file goes to the folder, and the tab follows it      │   only when one of them has a file
+│ ┌ FolderPick (the kit) ──────────────────────────────────────────────┐ │
+│ │ 🔍 a folder by its name (File Search)                              │ │   searching: the folders found
+│ │ Sent to lately · Folders (save folder, desktop…) · Drives          │ │   nothing typed: the places
+│ │ ← Back to the search  ↑  C:\ › Users › me › Pictures               │ │   in a folder: its path, its folders
+│ │ Folder chosen  📁 C:\Users\me\Pictures                             │ │
+│ └────────────────────────────────────────────────────────────────────┘ │
+│ Cancel                                                   Back   [Send] │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+- **The folder is found by its name or gone to** (the kit's `FolderPick`): words typed search File Search for folders (`folder/search`); a folder found, or a place, opens it, its folders listed (`folder/list`) and its path a step a click (a long one scrolled to its end); **a new folder is made where one is** (*New folder*: its name typed in place, `folder/make`; a name a file name cannot be, or one taken there, is refused and said) and gone into at once; *Back to the search* keeps the words and what was found. **The folder gone into is the one chosen**, said at the foot. File Search out of reach: the field says why, and offers *Start File Search* when the app saw where it runs from.
+- **What sending there would do is read as the folder or the mode changes** (`capture/send/plan`): what is already there is said under the panel and left out; the last button, *Send*, is greyed with why while no folder is chosen or nothing can be sent there.
+- **The words**: what this does is *sending* (English *Send to…*, Chinese 发送, Japanese 送る); Move and Copy say how it is sent.
+- **Files of the same name** (the kit's `FileClashList`): the second step, each pair side by side (what comes: the capture's picture, its name, its size in pixels, *Not saved yet* / *Changed since it was saved*; what is there: its picture, its size, when it changed), Replace / Keep both / Skip for each and for all, *Keep both* chosen at first, the name it would take said under it.
+- Done (`sendRun`): a capture at a time (`capture/send`, a picture written handed in as it is seen); what happened said once at the bottom, with *Show in folder*.
+
+<a id="the-table-of-captures"></a>
+
+## The table of captures
+
+`src/view/CaptureTable.jsx` (*View › Captures as a table*, *Table* of the toolbar; `view/table`): the captures open as a table in the place of the tab shown, a row a tab in the order of the tabs (the kit's `VirtualTable`): its name (◆ when it holds what no file holds), picture or recording, its size, when it was taken, its file. **Rows are selected as a file manager selects them** (a click, Ctrl, Shift, the arrows, Ctrl+A); *Send to a folder…* sends them all (the dialog above), *Close the tabs* closes them; both stand above the table and in the menu of a right click. A double click or Enter shows the capture's tab and puts the table away, as a press on a tab does. While the table is shown, *Send to* sends the rows selected; the other commands act on the tab marked in the strip.
 
 <a id="the-settings"></a>
 
@@ -131,7 +210,7 @@ A text is measured as the page draws it (`textMeasureSet`: a canvas in its fonts
 
 ## Choosing a rectangle
 
-`overlay.html` (`src/overlay/main.js`), one window a screen, as large as the screen. The window tells it which frozen screen to show (`scap:overlay`: `{ token, mode, screen, file }`); it draws the screen on a canvas of the screen's own pixels, says it is ready (`overlay_ready`: the window is shown only then, so nothing flashes), and from then on: the lines through the pointer, a magnifier beside it with the place of the pixel under it, everything but the rectangle dragged dimmed, the size of the rectangle beside it. **Letting go takes the rectangle** (`overlay_done`); a press without a drag chooses nothing; Escape or the right button gives up (`overlay_cancel`). A rectangle is chosen on one screen.
+`overlay.html` (`src/overlay/main.js`), **one window over every screen** (the rectangle holding them), so **a rectangle is dragged across screens**. The window tells it what to show (`scap:overlay`: `{ token, mode, desktop, screenList: [{ id, rect, scale, file }] }`); it draws each frozen screen where it stands on a canvas of the desktop's own pixels (what no screen covers black), says it is ready (`overlay_ready`: the window is shown only then, so nothing flashes), and from then on, on a second canvas over it: the lines through the pointer across every screen, a magnifier beside it with the place of the pixel under it, everything but the rectangle dragged dimmed, the size of the rectangle beside it. **What stands beside the pointer is kept on the screen it is on and sized in that screen's points**, so a screen of another scaling shows it as large as its own windows. **Letting go takes the rectangle** (`overlay_done`, in the pixels of the desktop); a press without a drag chooses nothing; Escape or the right button gives up (`overlay_cancel`).
 
 <a id="a-recording-edited"></a>
 
@@ -165,6 +244,6 @@ Every text is written in English where it is drawn, `t(text, values)`, and said 
 cd app && npm run test:frontend
 ```
 
-`frontend/tests/`: the shapes (`shape.test.mjs`: outlined and plain text, the fonts of a text's language), shapes on the clipboard (`clip.test.mjs`: read back, checked, pasted where they were or a step aside, inside a smaller image), the eraser in its two modes over every kind of shape (`erase.test.mjs`), the keys read as the core reads them and the map of a person's own keys built from what the settings want (`hotkey.test.mjs`), every word of the pages translated (`i18n.test.mjs`: the texts are found where they are written, in the pages, the commands and the keys of the config; the kit's words have their Chinese as they have their Japanese). A test run by node alone resolves the names the pages import by through `alias-register.mjs`.
+`frontend/tests/`: the compress mode's levels and names (`compress.test.mjs`), the shapes (`shape.test.mjs`: outlined and plain text, the fonts of a text's language), fills, mosaics and the lasso (`paint.test.mjs`: an area shows its fill and an open lasso does not, no line for a filled area alone, a closed curve, the patterns of a mosaic and its blocks averaged, the eraser leaving a filled area whole, a lasso cut, paints copied), shapes on the clipboard (`clip.test.mjs`: read back, checked, pasted where they were or a step aside, inside a smaller image), the eraser in its two modes over every kind of shape (`erase.test.mjs`), the keys read as the core reads them and the map of a person's own keys built from what the settings want (`hotkey.test.mjs`), every word of the pages translated (`i18n.test.mjs`: the texts are found where they are written, in the pages, the commands and the keys of the config; the kit's words have their Chinese as they have their Japanese). A test run by node alone resolves the names the pages import by through `alias-register.mjs`.
 
 **A change of the pages is looked at**: `launch-dev scap-app` serves the editor in a browser over the core's dev server and a stand-in screen, where a headless browser drives it; the windows themselves are looked at on the Windows machine ([scap_impl_build.md](scap_impl_build.md#looking-at-the-windows-build)).

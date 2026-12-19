@@ -13,7 +13,7 @@
 ## Capture
 
 - The real screens are read on Windows alone; macOS and Linux draw a stand-in.
-- A rectangle is chosen on one screen: not across two.
+- A rectangle dragged across two screens of different scalings has been checked in a browser over stand-in screens, not by a person at a machine with such screens (built 2026-12-16).
 - A window or a part of one chosen by pointing at it (the window under the pointer framed); a window scrolled and captured whole; a capture after a delay; a fixed size of rectangle.
 - A screen of high dynamic range is read as the system flattens it.
 
@@ -37,7 +37,10 @@
 - The style of a text (Outlined, Plain), the colors and the widths are of the page: not kept across a restart.
 - The eraser of parts cuts lines alone: a part of a text or of a highlighted area is not erased (they are removed whole, by the eraser of whole shapes). A rectangle or an ellipse it cut is pens from then on, not a rectangle with a gap.
 - What the eraser removes and its size are of the page, as the color and the width are: not kept across a restart.
-- No blur or pixelation of a part, no numbered steps, no caption strip, no border or shadow of the whole image.
+- No blur of a part (a mosaic is there: a paint of a line or a fill, the toolbar's Mosaic), no numbered steps, no caption strip, no border or shadow of the whole image.
+- A mosaic is made of the image alone: shapes under it are not made coarse with it. Its blocks are counted from the image's top left corner, so a crop moves the grid by what was cut away.
+- A lasso is closed only by drawing back to where it began: an open one is not closed afterwards (nor a closed one opened), and it is drawn by hand alone (no points placed one by one).
+- A PNG keeping its drawing (`save.isEditKept`) keeps the picture under a mosaic or a fill: the editor says so when it saves one, and saves it all the same.
 - What can be undone is kept while the editor is open, not across a restart (the versions of the image are kept: only the list is not).
 - An image is not rotated or flipped.
 
@@ -50,8 +53,14 @@
 
 ## Files
 
+- The compress mode makes JPEG and WebP with the browser's encoders (WebView2's): no choice of chroma subsampling or of the effort; a PNG of fewer colors is never dithered (a photograph bands rather than speckles). A recording is not compressed (its cut is: *Edit*).
+
+- A folder is found by its name through File Search alone: without it, the folders are gone through. File Search started from here needs it to have been seen running once (its discovery file says where it is; one older than 2026-12-16 does not).
+- Only the captures open are sent (the tab shown, the rows of the table): not closed tabs, nor what waits in the trashbin. A capture is sent to a folder, not to another program (a file of File Search's results dropped on Screen Capture opens as a tab, but File Search has no *Send to Screen Capture*).
+- Sending goes a capture at a time; what failed is said, what was done stays done (no undo of a move).
+
 - A drawing is kept in a PNG alone: a JPEG saved keeps none (its pixels are not those saved, and its segments are small), and opens as a plain picture.
-- What is dropped on the window opens if it is a picture (PNG, JPEG, BMP): a video dropped is refused, not opened as a recording to trim.
+- What is dropped on the window opens if it is a picture (PNG, JPEG, WebP, BMP): a video dropped is refused, not opened as a recording to trim.
 - A shape is not rotated; a text is not given a height of its own (its box is as tall as its lines).
 
 ## Keys

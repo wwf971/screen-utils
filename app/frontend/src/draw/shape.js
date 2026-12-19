@@ -2,11 +2,20 @@
 // of the image, kept with the capture as they are (annotationList) until they are made part of it.
 // Pure: a shape, the SVG that draws it, where it is, a shape moved or scaled.
 //
-//   rect | ellipse | highlight   { id, kind, x, y, w, h, color, width }     (w, h may be negative while drawn)
+//   rect | ellipse               { id, kind, x, y, w, h, color, width, fill? }   (w, h may be negative while drawn)
+//   highlight                    { id, kind, x, y, w, h, color, width }
 //   line | arrow                 { id, kind, x1, y1, x2, y2, color, width }
 //   pen                          { id, kind, pointList: [[x, y], …], color, width, isSmooth? }
 //                                isSmooth: drawn by hand, a curve through its points (pathOf); without it
 //                                straight stretches (what is left of a rectangle or an ellipse the eraser cut)
+//   lasso                        { id, kind, pointList, isClosed, color, width, fill?, isSmooth? }
+//                                a shape of any outline drawn by hand: closed (drawn back to where it began)
+//                                it is an area, filled; open it is a line, its fill kept but not shown
+//
+// A paint (the color of a line, the fill of an area) is a color, or one of (PAINT):
+//   none     nothing: no fill (the default), or no line around a filled area
+//   mosaic   the picture under it in blocks of mosaicSize pixels (the shape's own, else MOSAIC_SIZE.default),
+//            drawn from the image of the capture alone, never from other shapes (mosaicDefs)
 //   text                         { id, kind, x, y, text, color, size, textStyle?, lang?, w? }   (x, y: its top left)
 //                                textStyle: outline (the default: a white edge and a shadow, read over
 //                                any picture) | plain; lang: the language of its words, which names its fonts;
@@ -19,11 +28,21 @@
 // estimate (a test, without a page): where its lines break is the same on the page and in the picture.
 import { CJK_FONT_BY_LANGUAGE, cjkLanguageOf } from '@wwf971/react-comp-misc/mui/font-cjk.js';
 
-export const SHAPE_KIND_LIST = ['rect', 'ellipse', 'line', 'arrow', 'pen', 'highlight', 'text'];
+export const SHAPE_KIND_LIST = ['rect', 'ellipse', 'line', 'arrow', 'pen', 'highlight', 'text', 'lasso'];
+export const PAINT = { none: 'none', mosaic: 'mosaic' };
+// the blocks of a mosaic, their side in the pixels of the image
+export const MOSAIC_SIZE = { min: 2, max: 100, step: 1, default: 12 };
+// what a mosaic shows until its blocks are made
+const MOSAIC_STAND_IN = '#9e9e9e';
 // the id of a shape made now
 export const shapeIdNew = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 export const TEXT_STYLE_LIST = ['outline' /* the default */, 'plain'];
+// the color of a highlighter when the color chosen is no color it can be seen through
+export const HIGHLIGHT_COLOR = '#f5c400';
 export const TEXT_LINE = 1.25;
+// the width of a line drawn, in the pixels of the image: a number with decimals (1.25), kept to two of
+// them; − + and a drag of its field move it by half a pixel (the kit's NumberField: step, precision)
+export const LINE_WIDTH = { min: 0.1, max: 40, step: 0.5, precision: 0.01 };
 
 // The language of a text typed, which names the fonts it is set in: kana is Japanese, hangul Korean;
 // Chinese characters alone are of the language the editor is in (Japanese in a Japanese editor, else
@@ -44,6 +63,47 @@ export function textFontOf(lang) {
 
 const escape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const number = (value) => String(Math.round(value * 100) / 100);
+
+// The kinds of shape that are an area, so a fill applies to them (a lasso, once it is closed)
+export const FILL_KIND_LIST = ['rect', 'ellipse', 'lasso'];
+// whether a shape shows its fill: an area with a fill (an open lasso keeps its fill without showing it)
+export function shapeFillShown(shape) {
+  if (!FILL_KIND_LIST.includes(shape.kind) || (shape.kind === 'lasso' && !shape.isClosed)) return false;
+  return Boolean(shape.fill) && shape.fill !== PAINT.none;
+}
+// whether a shape shows its line
+const shapeLineShown = (shape) => shape.color !== PAINT.none;
+export const mosaicSizeOf = (shape) => Math.round(Math.min(MOSAIC_SIZE.max, Math.max(MOSAIC_SIZE.min, Number(shape.mosaicSize) || MOSAIC_SIZE.default)));
+// the id of the pattern of a mosaic of blocks of a size, in a picture
+export const mosaicIdOf = (size) => `scap-mosaic-${size}`;
+
+// the sizes of mosaic a list of shapes shows (each drawn by one pattern)
+export function mosaicSizeListOf(shapeList) {
+  const sizeSet = new Set();
+  for (const shape of shapeList) {
+    const isLine = shape.color === PAINT.mosaic && shape.kind !== 'highlight';
+    if (isLine || (shape.fill === PAINT.mosaic && shapeFillShown(shape))) sizeSet.add(mosaicSizeOf(shape));
+  }
+  return [...sizeSet].sort((one, other) => one - other);
+}
+
+// The patterns of the mosaics of a picture, as SVG: mosaicBySize { [size]: { url, width, height } }, the
+// image of the capture in blocks (one pixel a block: width x height of them), drawn as large as the image
+// with its pixels kept square, in the pixels of the image from its top left corner. A size not made yet
+// has no pattern: its shapes show a grey stand-in.
+export function mosaicDefs(mosaicBySize = {}) {
+  return Object.entries(mosaicBySize).map(([size, mosaic]) => {
+    const [width, height] = [mosaic.width * Number(size), mosaic.height * Number(size)];
+    return `<pattern id="${mosaicIdOf(size)}" patternUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}"><image href="${escape(mosaic.url)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="none" image-rendering="optimizeSpeed" style="image-rendering:pixelated"/></pattern>`;
+  }).join('');
+}
+
+// a paint as SVG says it: a color, none, or the pattern of a mosaic (grey until it is made)
+function paintOf(value, shape) {
+  if (value === PAINT.none || !value) return 'none';
+  if (value === PAINT.mosaic) return `url(#${mosaicIdOf(mosaicSizeOf(shape))}) ${MOSAIC_STAND_IN}`;
+  return escape(value);
+}
 
 // a rectangle said from any two corners: its top left and its positive size
 export function rectNormal({ x, y, w, h }) {
@@ -97,7 +157,7 @@ export function shapeBounds(shape) {
   if (shape.kind === 'line' || shape.kind === 'arrow') {
     return rectNormal({ x: shape.x1, y: shape.y1, w: shape.x2 - shape.x1, h: shape.y2 - shape.y1 });
   }
-  if (shape.kind === 'pen') {
+  if (shape.kind === 'pen' || shape.kind === 'lasso') {
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of shape.pointList) {
       if (x < x0) x0 = x;
@@ -117,26 +177,31 @@ export function shapeBounds(shape) {
   return rectNormal(shape);
 }
 
-// whether a shape holds enough to be kept (a press without a drag draws nothing)
+// whether a shape holds enough to be kept (a press without a drag draws nothing), and shows something
+// (a line of no paint shows nothing but the fill of an area)
 export function shapeIsWorth(shape) {
+  if (!shapeLineShown(shape) && !shapeFillShown(shape)) return false;
   if (shape.kind === 'text') return String(shape.text ?? '').trim() !== '';
   if (shape.kind === 'pen') return shape.pointList.length > 1;
+  if (shape.kind === 'lasso') return shape.pointList.length > (shape.isClosed ? 2 : 1);
   const { w, h } = shapeBounds(shape);
   return shape.kind === 'line' || shape.kind === 'arrow' ? Math.hypot(w, h) >= 3 : w >= 3 && h >= 3;
 }
 
 export function shapeMove(shape, dx, dy) {
   if (shape.kind === 'line' || shape.kind === 'arrow') return { ...shape, x1: shape.x1 + dx, y1: shape.y1 + dy, x2: shape.x2 + dx, y2: shape.y2 + dy };
-  if (shape.kind === 'pen') return { ...shape, pointList: shape.pointList.map(([x, y]) => [x + dx, y + dy]) };
+  if (shape.kind === 'pen' || shape.kind === 'lasso') return { ...shape, pointList: shape.pointList.map(([x, y]) => [x + dx, y + dy]) };
   return { ...shape, x: shape.x + dx, y: shape.y + dy };
 }
 
 // a shape of an image made larger or smaller with it
 export function shapeScale(shape, sx, sy) {
   const s = (sx + sy) / 2;
-  const width = shape.width === undefined ? undefined : Math.max(1, shape.width * s);
+  const width = shape.width === undefined ? undefined : Math.max(LINE_WIDTH.min, Math.round(shape.width * s * 100) / 100);
+  // a mosaic stays as coarse over the picture as it was
+  if (shape.mosaicSize !== undefined) shape = { ...shape, mosaicSize: Math.max(MOSAIC_SIZE.min, Math.round(shape.mosaicSize * s)) };
   if (shape.kind === 'line' || shape.kind === 'arrow') return { ...shape, x1: shape.x1 * sx, y1: shape.y1 * sy, x2: shape.x2 * sx, y2: shape.y2 * sy, width };
-  if (shape.kind === 'pen') return { ...shape, pointList: shape.pointList.map(([x, y]) => [x * sx, y * sy]), width };
+  if (shape.kind === 'pen' || shape.kind === 'lasso') return { ...shape, pointList: shape.pointList.map(([x, y]) => [x * sx, y * sy]), width };
   if (shape.kind === 'text') return { ...shape, x: shape.x * sx, y: shape.y * sy, size: Math.max(6, shape.size * s), ...(shape.w > 0 ? { w: shape.w * sx } : {}) };
   return { ...shape, x: shape.x * sx, y: shape.y * sy, w: shape.w * sx, h: shape.h * sy, width };
 }
@@ -156,7 +221,7 @@ export function shapeFit(shape, from, to, { textResize = 'wrap', scale } = {}) {
   const mapY = (y) => to.y + (y - from.y) * sy;
   const round = (value) => Math.round(value * 10) / 10;
   if (shape.kind === 'line' || shape.kind === 'arrow') return { ...shape, x1: round(mapX(shape.x1)), y1: round(mapY(shape.y1)), x2: round(mapX(shape.x2)), y2: round(mapY(shape.y2)) };
-  if (shape.kind === 'pen') return { ...shape, pointList: shape.pointList.map(([x, y]) => [round(mapX(x)), round(mapY(y))]) };
+  if (shape.kind === 'pen' || shape.kind === 'lasso') return { ...shape, pointList: shape.pointList.map(([x, y]) => [round(mapX(x)), round(mapY(y))]) };
   if (shape.kind === 'text') {
     const box = shapeBounds(shape);
     if (textResize === 'scale') {
@@ -186,9 +251,18 @@ export function shapeListBounds(shapeList) {
 
 // A line through points as the data of an SVG path. isSmooth: a curve through the middles of its
 // stretches, each point the control of the curve around it, so a line drawn by hand shows no corner
-// where the pointer was read; its first and last points stay its ends.
-export function pathOf(pointList, isSmooth = false) {
+// where the pointer was read; its first and last points stay its ends. isClosed: its last point joined
+// to its first, a smooth one going round with no corner where it was closed.
+export function pathOf(pointList, isSmooth = false, isClosed = false) {
   const at = (point) => `${number(point[0])},${number(point[1])}`;
+  const middle = (one, other) => [(one[0] + other[0]) / 2, (one[1] + other[1]) / 2];
+  if (isClosed && pointList.length > 2) {
+    if (!isSmooth) return `M${pointList.map(at).join('L')}Z`;
+    const count = pointList.length;
+    let data = `M${at(middle(pointList[count - 1], pointList[0]))}`;
+    for (let index = 0; index < count; index += 1) data += `Q${at(pointList[index])} ${at(middle(pointList[index], pointList[(index + 1) % count]))}`;
+    return `${data}Z`;
+  }
   if (!isSmooth || pointList.length < 3) return `M${pointList.map(at).join('L')}`;
   let data = `M${at(pointList[0])}`;
   for (let index = 1; index < pointList.length - 1; index += 1) {
@@ -214,10 +288,15 @@ export const textEdgeOf = (size) => Math.max(3, size * 0.2);
 const textShadowIdOf = (shape) => `scap-shadow-${String(shape.id).replace(/[^A-Za-z0-9_-]/g, '_')}`;
 
 // the SVG of what a shape draws, as a text. isHitShown: a wide invisible line over thin shapes, so the
-// pointer finds them (the page); left out of the picture that is saved
-export function shapeBody(shape, { isHitShown = false } = {}) {
-  const stroke = `stroke="${escape(shape.color)}" stroke-width="${number(shape.width ?? 1)}" stroke-linecap="round" stroke-linejoin="round" fill="none"`;
-  const hit = (body) => (isHitShown ? body.replace(/stroke="[^"]*" stroke-width="[^"]*"/, `stroke="transparent" stroke-width="${number(Math.max(12, (shape.width ?? 1) + 8))}"`).replace(/fill="[^"]*"/, 'fill="none"') : '');
+// pointer finds them (the page); left out of the picture that is saved. hitReach: how far beyond its
+// line a press still finds it, in the pixels of the image (the page gives what a few pixels of the
+// screen are at its zoom: as near on the screen whatever the zoom)
+export function shapeBody(shape, { isHitShown = false, hitReach = 4 } = {}) {
+  const line = paintOf(shape.color, shape);
+  // an area shows its fill; an open lasso keeps its own without showing it
+  const fill = shapeFillShown(shape) ? paintOf(shape.fill, shape) : 'none';
+  const stroke = `stroke="${line}" stroke-width="${number(shape.width ?? 1)}" stroke-linecap="round" stroke-linejoin="round" fill="${fill}"`;
+  const hit = (body) => (isHitShown ? body.replace(/stroke="[^"]*" stroke-width="[^"]*"/, `stroke="transparent" stroke-width="${number((shape.width ?? 1) + 2 * hitReach)}"`).replace(/fill="[^"]*"/, 'fill="none"') : '');
   let body = '';
   if (shape.kind === 'rect') {
     const { x, y, w, h } = rectNormal(shape);
@@ -229,18 +308,23 @@ export function shapeBody(shape, { isHitShown = false } = {}) {
     body = hit(body) + body;
   } else if (shape.kind === 'highlight') {
     const { x, y, w, h } = rectNormal(shape);
-    body = `<rect x="${number(x)}" y="${number(y)}" width="${number(w)}" height="${number(h)}" fill="${escape(shape.color)}" fill-opacity="0.35" style="mix-blend-mode:multiply"/>`;
+    // a highlighter is a color seen through: a mosaic or nothing is not one
+    const color = shape.color === PAINT.mosaic || shape.color === PAINT.none ? HIGHLIGHT_COLOR : shape.color;
+    body = `<rect x="${number(x)}" y="${number(y)}" width="${number(w)}" height="${number(h)}" fill="${escape(color)}" fill-opacity="0.35" style="mix-blend-mode:multiply"/>`;
   } else if (shape.kind === 'line') {
     body = `<line x1="${number(shape.x1)}" y1="${number(shape.y1)}" x2="${number(shape.x2)}" y2="${number(shape.y2)}" ${stroke}/>`;
     body = hit(body) + body;
   } else if (shape.kind === 'arrow') {
     const head = arrowHead(shape);
-    const line = `<line x1="${number(shape.x1)}" y1="${number(shape.y1)}" x2="${number(head.base[0])}" y2="${number(head.base[1])}" ${stroke}/>`;
-    body = `${hit(line)}${line}<polygon points="${[head.tip, head.left, head.right].map((point) => point.map(number).join(',')).join(' ')}" fill="${escape(shape.color)}" stroke="${escape(shape.color)}" stroke-width="1" stroke-linejoin="round"/>`;
+    const shaft = `<line x1="${number(shape.x1)}" y1="${number(shape.y1)}" x2="${number(head.base[0])}" y2="${number(head.base[1])}" ${stroke}/>`;
+    body = `${hit(shaft)}${shaft}<polygon points="${[head.tip, head.left, head.right].map((point) => point.map(number).join(',')).join(' ')}" fill="${line}" stroke="${line}" stroke-width="1" stroke-linejoin="round"/>`;
   } else if (shape.kind === 'pen') {
     const path = shape.isSmooth
       ? `<path d="${pathOf(shape.pointList, true)}" ${stroke}/>`
       : `<polyline points="${shape.pointList.map((point) => point.map(number).join(',')).join(' ')}" ${stroke}/>`;
+    body = hit(path) + path;
+  } else if (shape.kind === 'lasso') {
+    const path = `<path d="${pathOf(shape.pointList, shape.isSmooth, shape.isClosed)}" ${stroke}/>`;
     body = hit(path) + path;
   } else if (shape.kind === 'text') {
     const lineList = textLineListOf(shape);
@@ -250,12 +334,12 @@ export function shapeBody(shape, { isHitShown = false } = {}) {
     const box = shapeBounds(shape);
     const hitBox = isHitShown ? `<rect x="${number(box.x)}" y="${number(box.y)}" width="${number(box.w)}" height="${number(box.h)}" fill="transparent"/>` : '';
     if (shape.textStyle === 'plain') {
-      body = `${hitBox}<text ${font} font-weight="600" fill="${escape(shape.color)}" xml:space="preserve">${spans}</text>`;
+      body = `${hitBox}<text ${font} font-weight="600" fill="${line}" xml:space="preserve">${spans}</text>`;
     } else {
       // a wide edge of white around the letters and a soft shadow under them: read over any picture
       const id = textShadowIdOf(shape);
       const shadow = `<filter id="${id}" x="-20%" y="-20%" width="140%" height="160%" color-interpolation-filters="sRGB"><feDropShadow dx="${number(shape.size * 0.04)}" dy="${number(shape.size * 0.08)}" stdDeviation="${number(shape.size * 0.07)}" flood-color="#000000" flood-opacity="0.45"/></filter>`;
-      body = `${hitBox}<defs>${shadow}</defs><text ${font} font-weight="700" fill="${escape(shape.color)}" stroke="#ffffff" stroke-width="${number(textEdgeOf(shape.size))}" stroke-linejoin="round" paint-order="stroke" filter="url(#${id})" xml:space="preserve">${spans}</text>`;
+      body = `${hitBox}<defs>${shadow}</defs><text ${font} font-weight="700" fill="${line}" stroke="#ffffff" stroke-width="${number(textEdgeOf(shape.size))}" stroke-linejoin="round" paint-order="stroke" filter="url(#${id})" xml:space="preserve">${spans}</text>`;
     }
   }
   return body;
@@ -266,7 +350,9 @@ export function shapeSvg(shape, option) {
   return `<g data-shape-id="${escape(shape.id)}">${shapeBody(shape, option)}</g>`;
 }
 
-// the whole SVG of what is drawn over an image of a width and a height: a picture of its own
-export function shapeListSvg(shapeList, width, height, offset = { x: 0, y: 0 }) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${offset.x} ${offset.y} ${width} ${height}">${shapeList.map((shape) => shapeSvg(shape)).join('')}</svg>`;
+// The whole SVG of what is drawn over an image of a width and a height: a picture of its own. offset: the
+// part of the image it is of; mosaicBySize: the blocks of the image its mosaics show (mosaicDefs)
+export function shapeListSvg(shapeList, width, height, offset = { x: 0, y: 0 }, mosaicBySize = {}) {
+  const defs = Object.keys(mosaicBySize).length ? `<defs>${mosaicDefs(mosaicBySize)}</defs>` : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${offset.x} ${offset.y} ${width} ${height}">${defs}${shapeList.map((shape) => shapeSvg(shape)).join('')}</svg>`;
 }

@@ -14,6 +14,7 @@ hotkeyMap:
     - { key: alt+shift+r, api: record/toggle, when: global }
     # in the window
     - { key: mod+o, api: file/open }
+    - { key: mod+n, api: file/new }
     - { key: mod+s, api: file/save }
     - { key: mod+shift+s, api: file/saveAs }
     - { key: mod+c, api: edit/copy, when: "!textFocused" }
@@ -27,6 +28,7 @@ hotkeyMap:
     - { key: mod+w, api: tab/close }
     - { key: mod+shift+w, api: tab/release }
     - { key: mod+shift+t, api: tab/restore }
+    - { key: f2, api: tab/rename, when: "!textFocused" }
     - { key: ctrl+tab, api: tab/next }
     - { key: ctrl+shift+tab, api: tab/previous }
     - { key: mod+=, api: view/zoomIn }

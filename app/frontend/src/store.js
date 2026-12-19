@@ -7,8 +7,12 @@
 import { observable, toJS } from 'mobx';
 import { ApiError, call, callBytes, clipboardTextGet, clipboardTextSet, fileUrl, isWindow, pathReveal, savePick, filePick, windowInvoke } from './api.js';
 import { clipPlace, clipRead, clipText } from './draw/clip.js';
-import { rectNormal, shapeIdNew, shapeListSvg, shapeMove, shapeScale } from './draw/shape.js';
+import { mosaicOf } from './draw/mosaic.js';
+import { FILL_KIND_LIST, HIGHLIGHT_COLOR, MOSAIC_SIZE, mosaicSizeListOf, PAINT, rectNormal, shapeFillShown, shapeIdNew, shapeListSvg, shapeMove, shapeScale } from './draw/shape.js';
 import { clockText } from '@wwf971/react-comp-misc/mui/timeline-data.js';
+import { rangeListHas, selectionEmpty } from '@wwf971/react-comp-misc/mui/virtual-table-data.js';
+import { sizeText } from '@wwf971/react-comp-misc/mui';
+import { suffixOf } from './compress.js';
 import { languageSet, t } from './i18n.js';
 
 export const ZOOM_LIST = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
@@ -34,9 +38,22 @@ export const store = observable({
   isVideoEditShown: false,
   // files dragged over the window (scap:drop): the editor marks where they will open
   isDropOver: false,
+  // the tab whose name is being typed in its place (Rename of its menu, tab/rename)
+  renameAskId: '',
+  // the captures open shown as a table (view/table) instead of the tab shown, and the rows selected in it
+  isTableShown: false,
+  tableSelection: selectionEmpty(),
+  // the compress mode shown (view/compress) in the place of the canvas, and the way chosen in it: kept
+  // while the editor is open (method jpg | webp | png, its level, the scale of the pixels)
+  isCompressShown: false,
+  compress: { method: 'jpg', level: 80, scale: 1 },
+  // what the next whiteboard is made of (its dialog), kept while the editor is open
+  whiteboard: { width: 1920, height: 1080, color: '#ffffff', grid: 'none', gridSize: 24 },
+  // color: the paint of a line (a color, mosaic, none: no line around a filled area); fill: the paint of
+  // an area (none, a color, mosaic); mosaicSize: the blocks of a mosaic, in the pixels of the image;
   // eraser: the size of the eraser (its diameter), in the pixels of the image as the widths are;
   // textStyle: how a text is drawn, outline (a white edge and a shadow) | plain
-  style: { color: COLOR_LIST[0], width: 3, size: 20, eraser: 20, textStyle: 'outline' },
+  style: { color: COLOR_LIST[0], fill: PAINT.none, mosaicSize: MOSAIC_SIZE.default, width: 3, size: 20, eraser: 20, textStyle: 'outline' },
   // what the eraser removes: part (a line is cut where it passes) | shape (a shape it touches, whole)
   eraseMode: 'part',
   zoomById: {},
@@ -190,6 +207,29 @@ export const tabCloseOthers = (id) => run('tab', () => tabCall('tab/closeOthers'
 export const tabCloseAll = () => run('tab', () => tabCall('tab/closeAll', {}));
 export const tabRestore = (id) => run('tab', () => tabCall('tab/restore', id ? { id } : {}));
 export const tabMove = (id, index) => run('tab', () => tabCall('tab/move', { id, index }));
+// A capture renamed (doc/scap_core.md#renaming): its tab, and the file it is bound to with it. The tab
+// shows the name at once; refused (a file of that name is there, the file is held by another program),
+// it takes its name back and says why
+export const tabRename = (id, name) => run('tab', async () => {
+  const capture = store.session.tabList.find((tab) => tab.id === id);
+  if (!capture || !name.trim() || name === capture.name) return;
+  const before = capture.name;
+  capture.name = name.trim();
+  try {
+    const answer = await call('capture/name/set', { id, name });
+    sessionSet(answer.session);
+  } catch (error) {
+    capture.name = before;
+    if (error instanceof ApiError && error.code === -3) throw new Error(t('Another file of that folder is named {name} already: choose another name.', { name: name.trim() }));
+    throw error;
+  }
+});
+export const tabRenameAsk = (id) => {
+  const capture = store.session.tabList.find((tab) => tab.id === (id ?? store.session.activeId));
+  if (!capture) return;
+  if (capture.id !== store.session.activeId) tabActivate(capture.id);
+  store.renameAskId = capture.id;
+};
 export const tabStep = (step) => {
   const list = store.session.tabList;
   if (list.length < 2) return;
@@ -221,7 +261,9 @@ export async function picture(capture, rect = null) {
   context.drawImage(image, -part.x, -part.y);
   const shapeList = toJS(capture.annotationList ?? []);
   if (shapeList.length) {
-    const svg = new Blob([shapeListSvg(shapeList, part.w, part.h, { x: part.x, y: part.y })], { type: 'image/svg+xml' });
+    // the blocks of the mosaics, made of this image as the page makes them
+    const mosaicBySize = Object.fromEntries(mosaicSizeListOf(shapeList).map((size) => [size, mosaicOf(image, size)]));
+    const svg = new Blob([shapeListSvg(shapeList, part.w, part.h, { x: part.x, y: part.y }, mosaicBySize)], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(svg);
     try {
       context.drawImage(await imageLoad(url), 0, 0);
@@ -302,9 +344,9 @@ export const resize = (width, height) => run('image', async () => {
 
 // ---- files -------------------------------------------------------------------------------------
 
-const IMAGE_FILTER = () => [{ name: t('Images'), extensions: ['png', 'jpg', 'jpeg', 'bmp'] }];
+const IMAGE_FILTER = () => [{ name: t('Images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }];
 
-const OPEN_EXTENSION_LIST = ['png', 'jpg', 'jpeg', 'bmp'];
+const OPEN_EXTENSION_LIST = ['png', 'jpg', 'jpeg', 'webp', 'bmp'];
 const fileNameOf = (path) => String(path).split(/[\\/]/).pop();
 
 // A file opened as a tab (File › Open, a file dropped on the window), by the core (capture/open): a
@@ -313,7 +355,7 @@ const fileNameOf = (path) => String(path).split(/[\\/]/).pop();
 async function fileOpenOne(path) {
   const name = fileNameOf(path);
   const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
-  if (!OPEN_EXTENSION_LIST.includes(ext)) throw new Error(t('{name} is not a picture this app opens: PNG, JPEG or BMP.', { name }));
+  if (!OPEN_EXTENSION_LIST.includes(ext)) throw new Error(t('{name} is not a picture this app opens: PNG, JPEG, WebP or BMP.', { name }));
   let answer;
   try {
     answer = await call('capture/open', { path });
@@ -372,7 +414,10 @@ export const save = (id, { isAs = false } = {}) => run('save', async () => {
     ? await callBytes('capture/save', { id: capture.id, path }, await picture(capture))
     : await call('capture/save', { id: capture.id, path });
   sessionSet(answer.session);
-  store.noticeSet('success', t('Saved: {path}', { path: answer.path }), { label: t('Show in folder'), act: () => pathReveal(answer.path) });
+  // a PNG keeping its drawing keeps the picture under it: what a mosaic or a fill hides is in the file
+  const isHidingKept = store.valueOf('save.isEditKept') === true && /\.png$/i.test(answer.path ?? '') && (capture.annotationList ?? []).some((shape) => shapeFillShown(shape) || shape.color === PAINT.mosaic);
+  store.noticeSet(isHidingKept ? 'info' : 'success', isHidingKept ? t('Saved: {path}. The drawing is kept editable in it, so what a mosaic or a fill hides is in the file too.', { path: answer.path }) : t('Saved: {path}', { path: answer.path }),
+    { label: t('Show in folder'), act: () => pathReveal(answer.path) });
 });
 
 export const saveAll = async () => {
@@ -456,11 +501,16 @@ export const editorKeptToggle = () => run('settings', async () => {
   store.noticeSet('info', isHidden ? t('Screenshots now keep the editor in sight.') : t('The editor is hidden while a screenshot is taken.'));
 });
 
-// A style of drawing chosen (color, line width, text size, text style): what is drawn next takes it, and
-// the shapes selected take it at once, those it applies to (a text has no line width, a line no size).
-// A run of changes of one style (a number dragged) is one step to undo.
+const usesMosaic = (shape) => shape.color === PAINT.mosaic || shape.fill === PAINT.mosaic;
+
+// A style of drawing chosen (color, fill, line width, text size, text style, the blocks of a mosaic):
+// what is drawn next takes it, and the shapes selected take it at once, those it applies to (a text has
+// no line width, a line no size, a fill is an area's; no line is for an area showing its fill, a mosaic
+// for no highlighter). A run of changes of one style (a number dragged) is one step to undo.
 export function styleApply(patch) {
   Object.assign(store.style, patch);
+  // no line is for an area with a fill alone
+  if (store.style.color === PAINT.none && store.style.fill === PAINT.none) store.style.color = COLOR_LIST[0];
   const capture = store.active;
   const idSet = new Set(store.shapeIdSelectedList);
   if (!capture || capture.kind !== 'image' || !idSet.size) return;
@@ -468,10 +518,21 @@ export function styleApply(patch) {
   const next = toJS(capture.annotationList ?? []).map((shape) => {
     if (!idSet.has(shape.id)) return shape;
     const one = { ...shape };
-    if ('color' in patch) one.color = patch.color;
+    if ('color' in patch) {
+      const isFit = shape.kind === 'highlight' ? patch.color !== PAINT.mosaic && patch.color !== PAINT.none : patch.color !== PAINT.none || shapeFillShown(shape);
+      if (isFit) one.color = patch.color;
+    }
+    if ('fill' in patch && FILL_KIND_LIST.includes(shape.kind)) {
+      // a shape left with no line keeps one when its fill is taken away
+      if (patch.fill === PAINT.none && shape.color === PAINT.none && shapeFillShown(shape)) one.color = COLOR_LIST[0];
+      one.fill = patch.fill;
+    }
     if ('width' in patch && shape.width !== undefined) one.width = patch.width;
     if ('size' in patch && shape.kind === 'text') one.size = patch.size;
     if ('textStyle' in patch && shape.kind === 'text') one.textStyle = patch.textStyle;
+    if ('mosaicSize' in patch && usesMosaic(shape)) one.mosaicSize = patch.mosaicSize;
+    // a shape given a mosaic takes the size of the bar
+    if (usesMosaic(one) && one.mosaicSize === undefined) one.mosaicSize = store.style.mosaicSize;
     if (JSON.stringify(one) !== JSON.stringify(shape)) isChanged = true;
     return one;
   });
@@ -483,11 +544,72 @@ export function styleShownOf(key) {
   const capture = store.active;
   if (capture?.kind === 'image' && store.shapeIdSelectedList.length) {
     const idSet = new Set(store.shapeIdSelectedList);
-    const shape = (capture.annotationList ?? []).find((one) => idSet.has(one.id) && one[key] !== undefined && (key !== 'width' || one.kind !== 'text'));
+    const selectedList = (capture.annotationList ?? []).filter((one) => idSet.has(one.id));
+    // an area with no fill says none
+    if (key === 'fill') {
+      const area = selectedList.find((one) => FILL_KIND_LIST.includes(one.kind));
+      if (area) return area.fill ?? PAINT.none;
+    }
+    if (key === 'mosaicSize') {
+      const mosaic = selectedList.find(usesMosaic);
+      if (mosaic) return mosaic.mosaicSize ?? MOSAIC_SIZE.default;
+    }
+    const shape = selectedList.find((one) => one[key] !== undefined && (key !== 'width' || one.kind !== 'text'));
     if (shape) return shape[key];
   }
   return store.style[key];
 }
+
+// Why no line cannot be chosen now ('' when it can): only an area showing its fill goes without a line,
+// the shapes selected, else what the tool in hand draws
+export function lineNoneWhyNot() {
+  const capture = store.active;
+  if (capture?.kind === 'image' && store.shapeIdSelectedList.length) {
+    const idSet = new Set(store.shapeIdSelectedList);
+    return (capture.annotationList ?? []).some((one) => idSet.has(one.id) && shapeFillShown(one)) ? '' : t('Only a filled area goes without a line: give the shape a fill first.');
+  }
+  if (!FILL_KIND_LIST.includes(store.tool)) return t('Only a rectangle, an ellipse or a lasso goes without a line, when it is filled.');
+  return store.style.fill === PAINT.none ? t('Only a filled area goes without a line: choose a fill first.') : '';
+}
+
+// whether the bar shows the size of the blocks of a mosaic: a mosaic is chosen, or a shape selected shows one
+export function isMosaicShown() {
+  const capture = store.active;
+  if (capture?.kind === 'image' && store.shapeIdSelectedList.length) {
+    const idSet = new Set(store.shapeIdSelectedList);
+    if ((capture.annotationList ?? []).some((one) => idSet.has(one.id) && usesMosaic(one))) return true;
+  }
+  return store.style.color === PAINT.mosaic || store.style.fill === PAINT.mosaic;
+}
+
+// What is done to the rectangle selected (Select, a drag over the image): a shape made where it is, and
+// selected; the rectangle let go. mosaic: the picture under it in blocks; cover: filled with the color of
+// the bar (black when that is no color); frame: a rectangle drawn around it in the color and the width of
+// the bar; highlight: a highlighted area over it
+export const SELECTION_ACT_LIST = ['mosaic', 'cover', 'frame', 'highlight'];
+export function selectionAct(act) {
+  const capture = store.active;
+  const selection = store.selection;
+  if (!capture || capture.kind !== 'image' || !selection) return;
+  const rect = rectNormal(selection);
+  const color = store.style.color;
+  const isColor = color !== PAINT.mosaic && color !== PAINT.none;
+  const base = { id: shapeIdNew(), x: rect.x, y: rect.y, w: rect.w, h: rect.h, width: store.style.width };
+  const shape = act === 'mosaic' ? { ...base, kind: 'rect', color: PAINT.none, fill: PAINT.mosaic, mosaicSize: store.style.mosaicSize }
+    : act === 'cover' ? { ...base, kind: 'rect', color: PAINT.none, fill: isColor ? color : '#0a0a0a' }
+      : act === 'frame' ? { ...base, kind: 'rect', color: color === PAINT.none ? COLOR_LIST[0] : color, fill: PAINT.none, ...(color === PAINT.mosaic ? { mosaicSize: store.style.mosaicSize } : {}) }
+        : { ...base, kind: 'highlight', color: isColor && color !== '#0a0a0a' && color !== '#ffffff' ? color : HIGHLIGHT_COLOR };
+  annotationSet(capture, [...toJS(capture.annotationList ?? []), shape]);
+  delete store.selectionById[capture.id];
+  store.shapeIdSelectedList = [shape.id];
+}
+
+// What a press on a drawing does with a drawing tool in hand (edit.mode, the drawing bar's switch):
+// everyday, it selects the drawing (a drag moves it); precise, the tool draws there as anywhere
+export const pressModeSet = (mode) => run('settings', async () => {
+  store.config = await call('config/set', { key: 'edit.mode', value: mode });
+});
+export const pressModeToggle = () => pressModeSet(store.isEveryday ? 'precise' : 'everyday');
 
 // how a text follows its box resized (edit.textResize): its lines broken at the width, or its letters scaled
 export const textResizeSet = (mode) => run('settings', async () => {
@@ -503,7 +625,7 @@ export const editKeptToggle = () => run('settings', async () => {
 
 // ---- the edit of a recording -------------------------------------------------------------------
 
-export const videoEditToggle = () => { store.isVideoEditShown = !store.isVideoEditShown; if (store.isVideoEditShown) store.isDrawShown = false; };
+export const videoEditToggle = () => { store.isVideoEditShown = !store.isVideoEditShown; if (store.isVideoEditShown) { store.isDrawShown = false; store.isCompressShown = false; } };
 
 // what the edit keeps, kept with the recording (null: the whole video) until it is applied or the
 // recording is let go of
@@ -539,7 +661,8 @@ async function shapesCopy() {
 }
 
 // What is selected put on the clipboard: the shapes selected when there are some, else the image shown
-// (the rectangle selected, when there is one).
+// (the rectangle selected, when there is one), with the name of its tab: who pastes it can call it so
+// (the window alone: a browser keeps no more than the pixels of what it copies).
 export const copy = () => run('copy', async () => {
   const capture = store.active;
   if (!capture || capture.kind !== 'image') return;
@@ -550,7 +673,7 @@ export const copy = () => run('copy', async () => {
   }
   const selection = store.selection ? rectNormal(store.selection) : null;
   const blob = await picture(capture, selection);
-  if (isWindow) await callBytes('shell/clipboard/copy', {}, blob);
+  if (isWindow) await callBytes('shell/clipboard/copy', { name: capture.name }, blob);
   else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   store.noticeSet('success', selection ? t('The selection is copied.') : t('The image is copied.'));
 });
@@ -592,6 +715,149 @@ export const paste = () => run('paste', async () => {
   }
   throw new Error(t('The clipboard holds no image.'));
 });
+
+// ---- sent to a folder --------------------------------------------------------------------------
+
+// The captures a sending is of (doc/scap_core.md#sent-to-a-folder): the rows selected in the table while
+// it is shown, else the tab shown
+export function sendIdList() {
+  if (store.isTableShown) return store.session.tabList.filter((tab, at) => rangeListHas(store.tableSelection.rangeList, at)).map((tab) => tab.id);
+  return store.session.activeId ? [store.session.activeId] : [];
+}
+
+// the dialog sending captures to a folder: a folder found through File Search or gone through, files of
+// the same name there chosen for
+export function sendAsk(idList = sendIdList()) {
+  if (idList.length) store.dialog = { kind: 'send', idList };
+}
+
+// whether File Search can find a folder now: { isFound, why, isStartable }
+export const fileSearchState = () => call('fileSearch/state');
+export const fileSearchStart = () => run('fileSearch', () => call('fileSearch/start'));
+export const folderSearch = (text) => call('folder/search', { text, limit: 200 });
+export const folderList = (path) => call('folder/list', { path });
+// a new folder made where captures are sent: what refuses it said in the page's words
+export const folderMake = (parent, name) => call('folder/make', { parent, name }).catch((error) => {
+  if (error instanceof ApiError && error.code === -3) throw new Error(t('A folder or a file named {name} is there already.', { name }));
+  if (error instanceof ApiError && error.code === -1) throw new Error(t('A folder cannot be named {name}: it holds a mark no file name has (such as / : * ?), or ends with a dot.', { name }));
+  throw error;
+});
+export const folderPlaces = () => call('folder/places');
+export const sendPlan = (idList, folder, mode) => call('capture/send/plan', { idList, folder, mode });
+
+// The captures of a plan sent, each as the plan and the choices for files of the same name say
+// (choiceById: replace | both | skip). A picture written there (never saved, or changed since) is
+// handed in as it is seen, with what is drawn over it. What happened is said once, with what failed.
+export const sendRun = (plan, choiceById) => run('send', async () => {
+  const countByResult = { moved: 0, copied: 0, saved: 0, skipped: 0 };
+  const failList = [];
+  let pathLast = '';
+  for (const item of plan.itemList) {
+    if (item.problem) continue;
+    const onClash = item.clash ? choiceById[item.id] ?? 'skip' : '';
+    if (onClash === 'skip') { countByResult.skipped += 1; continue; }
+    const capture = store.session.tabList.find((tab) => tab.id === item.id);
+    if (!capture) continue;
+    const param = { id: item.id, folder: plan.folder, mode: plan.mode, onClash };
+    try {
+      const isPicture = capture.kind === 'image' && (item.action === 'save' || item.isChanged) && (capture.annotationList ?? []).length;
+      const answer = isPicture ? await callBytes('capture/send', param, await picture(capture)) : await call('capture/send', param);
+      sessionSet(answer.session);
+      countByResult[answer.result] = (countByResult[answer.result] ?? 0) + 1;
+      if (answer.path) pathLast = answer.path;
+    } catch (error) {
+      failList.push(`${capture.name}: ${error.message}`);
+    }
+  }
+  const what = [
+    countByResult.moved ? t('{count} moved', { count: countByResult.moved }) : '',
+    countByResult.copied ? t('{count} copied', { count: countByResult.copied }) : '',
+    countByResult.saved ? t('{count} saved there', { count: countByResult.saved }) : '',
+    countByResult.skipped ? t('{count} skipped', { count: countByResult.skipped }) : '',
+  ].filter(Boolean).join(t(', '));
+  const said = what ? t('Sent to {folder}: {what}.', { folder: plan.folder, what }) : '';
+  if (failList.length) store.noticeSet('error', [said, t('{count} could not be sent. {first}', { count: failList.length, first: failList[0] })].filter(Boolean).join(' '));
+  else store.noticeSet('success', said, pathLast ? { label: t('Show in folder'), act: () => pathReveal(pathLast) } : undefined);
+  return true;
+});
+
+// ---- a whiteboard ------------------------------------------------------------------------------
+
+// A whiteboard made (doc/scap_core.md#a-whiteboard): a new tab of one color, its whole picture in sight,
+// the pen in hand (white on a dark ground, when black was the color)
+export const whiteboardMake = () => run('whiteboard', async () => {
+  const { width, height, color, grid, gridSize } = store.whiteboard;
+  const answer = await call('capture/blank', { width, height, color, grid, gridSize });
+  sessionSet(answer.session);
+  store.isTableShown = false;
+  store.isCompressShown = false;
+  delete store.zoomById[answer.id];
+  const hex = color.replace('#', '');
+  const isDark = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) || 0).reduce((sum, value, at) => sum + value * [299, 587, 114][at], 0) < 128000;
+  if (isDark && ['#0a0a0a', PAINT.none].includes(store.style.color)) store.style.color = '#ffffff';
+  if (!isDark && store.style.color === '#ffffff') store.style.color = COLOR_LIST[0];
+  toolSet('pen');
+  return true;
+});
+
+// ---- compressed --------------------------------------------------------------------------------
+
+// the compress mode in the place of the canvas, or the canvas again (a mode, as Draw is)
+export function compressToggle() {
+  store.isCompressShown = !store.isCompressShown;
+  if (store.isCompressShown) {
+    store.isDrawShown = false;
+    store.isTableShown = false;
+    store.isVideoEditShown = false;
+    store.tool = 'select';
+    store.shapeIdSelectedList = [];
+  }
+}
+
+const FORMAT_WORD = { jpg: 'JPEG', webp: 'WebP', png: 'PNG' };
+const folderOf = (path) => path.replace(/[\\/][^\\/]*$/, '');
+
+// A candidate of the compress mode saved (doc/scap_core.md#compressed), its bytes written as they are:
+// in place (replace: the capture's file, another format changing its extension; the capture's image
+// becomes those pixels, one step to undo), or as a new image (new: where a person chooses, beside the
+// capture's file at first; a tab of its own). The mode is left after it.
+export const compressApply = (capture, candidate, mode) => run('compress', async () => {
+  let path = '';
+  if (mode === 'new') {
+    const plan = await call('capture/save/plan', { id: capture.id });
+    const dir = capture.saved?.path ? folderOf(capture.saved.path) : plan.dir;
+    const separator = dir.includes('\\') ? '\\' : '/';
+    const ext = candidate.method;
+    path = await savePick({ title: t('Save as a new image'), defaultPath: `${dir}${dir.endsWith(separator) ? '' : separator}${capture.name}_${suffixOf(candidate)}.${ext}`, filterList: [{ name: FORMAT_WORD[ext], extensions: [ext] }] });
+    if (!path) return false;
+    if (!path.toLowerCase().endsWith(`.${ext}`)) path = `${path}.${ext}`;
+  }
+  const answer = await callBytes('capture/compress/apply', { id: capture.id, mode, format: candidate.method, path }, candidate.blob);
+  sessionSet(answer.session);
+  if (mode === 'replace') {
+    const changed = store.session.tabList.find((tab) => tab.id === capture.id);
+    if (changed) historyPush(changed);
+    delete store.selectionById[capture.id];
+  }
+  store.isCompressShown = false;
+  const values = { path: answer.path, size: sizeText(answer.size), old: answer.oldPath };
+  store.noticeSet('success', mode === 'new' ? t('Saved as a new image: {path} ({size}).', values)
+    : answer.oldPath ? t('Compressed in place: {path} ({size}). The old file {old} went to the Recycle Bin.', values) : t('Compressed in place: {path} ({size}).', values),
+  { label: t('Show in folder'), act: () => pathReveal(answer.path) });
+  return true;
+});
+
+// the captures open shown as a table, or the tab shown again
+export function tableToggle() {
+  store.isTableShown = !store.isTableShown;
+  if (store.isTableShown) {
+    store.isCompressShown = false;
+    store.isDrawShown = false;
+    store.tool = 'select';
+    const at = store.activeIndex;
+    store.tableSelection = at >= 0 ? { rangeList: [[at, at]], focus: at, anchor: at } : selectionEmpty();
+  }
+}
 
 // ---- the view ----------------------------------------------------------------------------------
 
@@ -651,6 +917,10 @@ export function drawToggle() {
 
 export function toolSet(tool) {
   store.tool = tool;
+  // a tool to draw with: the canvas again
+  if (tool !== 'select') store.isCompressShown = false;
+  // a tool drawing no area draws a line: none is no paint of it
+  if (store.style.color === PAINT.none && !FILL_KIND_LIST.includes(tool) && tool !== 'select' && tool !== 'erase') store.style.color = COLOR_LIST[0];
   if (tool !== 'select') {
     store.isDrawShown = true;
     store.shapeIdSelectedList = [];

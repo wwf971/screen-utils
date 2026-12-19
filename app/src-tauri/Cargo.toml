@@ -13,10 +13,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 scap = { path = "../../core" }
-arboard = "3"
+common-clipboard = { path = "../../../../rust-common/clipboard" }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
+
+# what the clipboard holds, read as another program would (src/main.rs, tests)
+[target.'cfg(windows)'.dev-dependencies]
+clipboard-win = "5"
+common-png-text = { path = "../../../../rust-common/png-text" }

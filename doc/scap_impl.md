@@ -37,7 +37,14 @@ hotkey/get    hotkey/set { bindingList }
 session/get
 capture/take { mode: region | screen | window | repeat, rect?, screenId? }
 capture/open { path }          capture/add { mode } + bytes (an image pasted)
-frozen/take                    frozen/crop { token, screenId, rect }      frozen/drop { token }
+frozen/take                    frozen/crop { token, rect, screenId? }     frozen/drop { token }
+                               (rect: of the desktop, across screens; with screenId, of that screen in its own pixels)
+capture/blank { width, height, color, grid?: none | dots | lines, gridSize? }   a whiteboard: a new tab of one color
+image/encode { format: png, colorCount? } + bytes          a PNG of fewer colors (0: all), base64 (the compress mode)
+capture/compress/apply { id, mode: replace | new, format: jpg | webp | png, path?, suffix? } + bytes  (written as they are)
+capture/send/plan { idList, folder, mode: move | copy }    what sending would do, each: action, clash (a file of its name there)
+capture/send { id, folder, mode, onClash?: replace | both | skip } (+ bytes: the picture as it is seen, when written)
+folder/list { path }   folder/make { parent, name }   folder/places   folder/search { text, limit? }   fileSearch/state   fileSearch/start
 capture/crop { id, rect, annotationList? }        capture/resize { id, width, height, annotationList? }
 capture/image/set { id, annotationList? } + bytes   (what is drawn made part of the image)
 capture/state/set { id, imageVersion?, annotationList? }     (undo, redo, a shape drawn)
@@ -47,14 +54,16 @@ data/inspect { path }           record/move { x, y }
 capture/open { path }  (a tab holding it shown, a closed one reopened; no picture or broken: refused; a drawing kept in it restored: scap_core.md#a-file-opened)
 capture/forget { id }           capture/video/info { id }   capture/videoEdit/set { id, edit }   capture/video/apply { id, mode, path? }
 capture/save/plan { id, format? }                 capture/save { id, path?, format? } (+ bytes)
-capture/name/set { id, name }                    capture/file/delete { id }   (its saved file; the capture stays)
+capture/name/set { id, name }  (its file renamed with it; a name another file has refused: scap_core.md#renaming)
+capture/file/delete { id }   (its saved file; the capture stays)
 tab/activate { id }   tab/move { id, index }   tab/close { id | idList }   tab/closeOthers { id }
 tab/closeAll          tab/restore { id? }      closed/clear
 record/start { rect, format?, fps? }   record/pause { isPaused? }   record/state   record/stop
 ```
 
 - **What changes the tabs answers `{ id?, session }`**: the session as it is after it. A page never works out the tabs itself.
-- **A file of the core is read by its place** (`Api::file_get`): `capture/{id}/{version}` (the PNG of a version, as it lies on disk), `frozen/{token}/{screenId}.bmp`, `record/{id}` (the video). The window serves them at `scap:`, the dev server at `/file/`.
+- **A file of the core is read by its place** (`Api::file_get`): `capture/{id}/{version}` (the PNG of a version, as it lies on disk), `frozen/{token}/{screenId}.bmp`, `record/{id}` (the video), `send/{token}/{index}` (a picture of the same name in a folder sent to, which the last plan of sending found: nothing else of the disk is read by a page). The window serves them at `scap:`, the dev server at `/file/`.
+- <a id="sent-to-a-folder"></a>**Sending to a folder** ([scap_core.md](scap_core.md#sent-to-a-folder)): `capture/send/plan` says, for each capture, what would be done (`move`, `copy`, `save`), its file's name there, and a file of that name there (`clash`: its size, its time, its pixels' size, its picture's place to compare), with the name keeping both would take (`bothPath`, common-system's `file_name_free`); `capture/send` does it for one capture, the page going through them. The file is moved or copied with the core free (common-system's `file_move`, `file_copy`: onto another drive, copied then taken away; never over another file), the capture read again after it. A picture written (never saved, changed since) comes from the page as it is seen, as Save's. The folders: `folder.rs` (a folder's folders read from the disk, those hidden left out; the places to start from, nothing read to make them). File Search: `file_search.rs`, a client of rust-common's `common-local-service` (its discovery file `FileSearch/api.json`, or `FSCH_API_FILE`; `search/simple` of kind folder); the tests serve a stand-in File Search with the same crate.
 - **A picture with shapes over it is handed in by the page** (`capture/save` with bytes, `capture/image/set`): the page that shows the shapes draws them. `capture/save` without bytes writes the image as it is kept, and refuses when shapes are drawn over it.
 - **A value of the config is checked as it will be read** (`config_check`): its declared type, range and values, then what the app reads of it (a format that parses, a zone that is one, a video format this machine writes). A value typed in the settings and a value of a file of the settings go through the same check; `hotkey/set` and an import check a binding alike (`binding_check`).
 - The state held in memory is little: the frozen screens while a rectangle is chosen, the recording going. Everything else is read from the workspace, and the config through a read kept for two seconds.
@@ -67,7 +76,7 @@ record/start { rect, format?, fps? }   record/pause { isPaused? }   record/state
 
 - **Windows** (`win.rs`, GDI): the screens the system lists (`EnumDisplayMonitors`; their number: the primary first, then left to right, top to bottom), a rectangle copied (`BitBlt` of the screen with `CAPTUREBLT`: what is drawn over it included), the pointer drawn over the copy when asked (`GetCursorInfo`, `DrawIconEx`), the frame of the window in front as it is seen (`DWMWA_EXTENDED_FRAME_BOUNDS`: without its shadow). The process says it reads physical pixels (per-monitor DPI awareness) before anything is asked.
 - **Elsewhere** (`stand_in.rs`): one screen of 1600 x 900 drawn from its coordinates, with a mark that moves with the clock. For developing the pages and testing the core on any machine; `SCAP_CAPTURE_STAND_IN=1` asks for it on Windows too. `app/info` says which (`isCaptureReal`).
-- **Choosing a rectangle goes over frozen screens** (`frozen/take`): every screen is read at once and held in memory under a token; the windows show them, the rectangle chosen is cut from what was held (`frozen/crop`), so what was on the screen when the key was pressed is what is captured, menus and tooltips included. The time of the capture is the time of the freeze.
+- **Choosing a rectangle goes over frozen screens** (`frozen/take`): every screen is read at once and held in memory under a token; the windows show them, the rectangle chosen is cut from what was held (`frozen/crop`), so what was on the screen when the key was pressed is what is captured, menus and tooltips included. The time of the capture is the time of the freeze. **The rectangle is of the desktop and may reach across screens**: each screen's part is cut from what it held (`image_ops::compose`), what lies between screens of different sizes is black (as in a recording); the capture names the screen holding the most of it.
 - `window_plain`: a window of the app hidden and shown at once (the fading the system gives a window turned off). Without it a window hidden for a capture is caught half faded.
 
 <a id="images"></a>

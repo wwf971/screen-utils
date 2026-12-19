@@ -5,8 +5,9 @@
 //!
 //! ```text
 //! the editor            `main`: the page index.html; closed, it stays in the tray
-//! choosing a rectangle  `overlay-{screen}`: one borderless window a screen, as large as it, showing
-//!                       the screen as it was when the capture was asked for (overlay.html)
+//! choosing a rectangle  `overlay`: one borderless window over every screen (the rectangle holding them),
+//!                       showing the screens as they were when the capture was asked for (overlay.html):
+//!                       a rectangle is dragged across screens
 //! a recording going     `record-frame` (a line around the rectangle, the pointer passes through) and
 //!                       `record-bar` (pause, stop): both kept out of what is read of the screen
 //! the tray              the commands of the whole app, and the way back to the editor
@@ -31,6 +32,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const MAIN: &str = "main";
+const OVERLAY: &str = "overlay";
 const RECORD_BAR: &str = "record-bar";
 const RECORD_FRAME: &str = "record-frame";
 
@@ -46,10 +48,10 @@ struct OverlayJob {
 #[derive(Default)]
 struct State {
     overlay: Option<OverlayJob>,
-    /// the overlay windows whose page is ready to be told
-    overlay_loaded: Vec<String>,
-    /// what an overlay window is told once its page is ready
-    overlay_pending: HashMap<String, Value>,
+    /// the page of the overlay window is ready to be told
+    is_overlay_loaded: bool,
+    /// what the overlay window is told once its page is ready
+    overlay_pending: Option<Value>,
     /// the keys of the system as they were registered: id of the shortcut -> (api, params)
     global_by_id: HashMap<u32, (String, Value)>,
     /// `[{ key, api, isRegistered, message }]`: what the settings show
@@ -245,31 +247,24 @@ fn core_ask(app: &AppHandle, shell: &Shell, name: &str, param: Value) -> Option<
 
 // ---- the clipboard ---------------------------------------------------------------------------------
 
-fn clipboard_image_set(png: &[u8]) -> Result<(), String> {
-    let frame = scap::image_ops::decode(png).map_err(|error| error.message)?;
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| format!("the clipboard could not be opened: {error}"))?;
-    clipboard
-        .set_image(arboard::ImageData { width: frame.width as usize, height: frame.height as usize, bytes: frame.rgba().into() })
-        .map_err(|error| format!("the image could not be put on the clipboard: {error}"))
+/// An image put on the clipboard (the file it is in, read), with the name of its tab as its title: a program
+/// taking it can call it so (common-clipboard). Written as a PNG of its pixels alone: what else its file
+/// keeps (a drawing to be edited again) is not given to whoever pastes it
+fn clipboard_image_set(image: &[u8], name: &str) -> Result<(), String> {
+    let frame = scap::image_ops::decode(image).map_err(|error| error.message)?;
+    let png = scap::image_ops::png_encode(&frame, true).map_err(|error| error.message)?;
+    common_clipboard::picture_set(&common_clipboard::Picture { width: frame.width, height: frame.height, rgba: &frame.rgba(), png: &png }, name).map_err(|error| error.message)
 }
 
 /// a text put on the clipboard: the shapes copied from an image, as the page writes them
 fn clipboard_text_set(bytes: &[u8]) -> Result<(), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the text is not UTF-8".to_string())?;
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| format!("the clipboard could not be opened: {error}"))?;
-    clipboard.set_text(text).map_err(|error| format!("the text could not be put on the clipboard: {error}"))
-}
-
-/// the text on the clipboard: empty when it holds none
-fn clipboard_text_get() -> Result<String, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| format!("the clipboard could not be opened: {error}"))?;
-    Ok(clipboard.get_text().unwrap_or_default())
+    common_clipboard::text_set(text).map_err(|error| error.message)
 }
 
 fn clipboard_image_get() -> Result<Vec<u8>, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| format!("the clipboard could not be opened: {error}"))?;
-    let image = clipboard.get_image().map_err(|_| "The clipboard holds no image.".to_string())?;
-    let frame = capture::Frame::from_rgba(image.width as u32, image.height as u32, image.bytes.into_owned());
+    let image = common_clipboard::picture_get().map_err(|error| error.message)?.ok_or_else(|| "The clipboard holds no image.".to_string())?;
+    let frame = capture::Frame::from_rgba(image.width, image.height, image.rgba);
     scap::image_ops::png_encode(&frame, true).map_err(|error| error.message)
 }
 
@@ -284,7 +279,7 @@ fn capture_after(app: &AppHandle, shell: &Shell, answer: &Value, was_main_hidden
     let capture = answer["session"]["tabList"].as_array().and_then(|list| list.iter().find(|tab| tab["id"] == answer["id"])).cloned().unwrap_or(Value::Null);
     if config["capture.isCopied"].as_bool().unwrap_or(false) {
         let copied = match shell.core.file_get(&format!("capture/{id}/{}", capture["imageVersion"].as_str().unwrap_or("head"))) {
-            Ok(FileGot::Path(_, file)) => std::fs::read(file).map_err(|error| error.to_string()).and_then(|png| clipboard_image_set(&png)),
+            Ok(FileGot::Path(_, file)) => std::fs::read(file).map_err(|error| error.to_string()).and_then(|png| clipboard_image_set(&png, capture["name"].as_str().unwrap_or(""))),
             _ => Err("the image is gone".to_string()),
         };
         if let Err(message) = copied {
@@ -321,27 +316,25 @@ fn capture_direct(app: &AppHandle, mode: &str) {
 
 // ---- choosing a rectangle --------------------------------------------------------------------------
 
-fn overlay_label(screen_id: &str) -> String {
-    format!("overlay-{screen_id}")
-}
-
-/// the window of a screen over the whole of it, in the pixels of the screen
+/// a window placed over a rectangle of the desktop, in its pixels
 fn overlay_place(window: &WebviewWindow, rect: &Rect) {
-    let _ = window.set_position(PhysicalPosition::new(rect.x, rect.y));
-    let _ = window.set_size(PhysicalSize::new(rect.width, rect.height));
-    // moved onto a screen of another scaling, the system may give it another size: said once more
-    let fits = window.outer_size().is_ok_and(|size| size.width == rect.width && size.height == rect.height) && window.outer_position().is_ok_and(|position| position.x == rect.x && position.y == rect.y);
-    if !fits {
+    // over screens of other scalings the system may give it another size as it moves (the scaling of a
+    // window is that of the screen holding the most of it): said again until it holds
+    for _ in 0..3 {
         let _ = window.set_position(PhysicalPosition::new(rect.x, rect.y));
         let _ = window.set_size(PhysicalSize::new(rect.width, rect.height));
+        let fits = window.outer_size().is_ok_and(|size| size.width == rect.width && size.height == rect.height) && window.outer_position().is_ok_and(|position| position.x == rect.x && position.y == rect.y);
+        if fits {
+            break;
+        }
     }
 }
 
-fn overlay_ensure(app: &AppHandle, screen_id: &str, rect: &Rect) -> tauri::Result<WebviewWindow> {
-    let label = overlay_label(screen_id);
-    let window = match app.get_webview_window(&label) {
+/// the window a rectangle is chosen in: one over every screen, so a drag goes across them
+fn overlay_ensure(app: &AppHandle, rect: &Rect) -> tauri::Result<WebviewWindow> {
+    let window = match app.get_webview_window(OVERLAY) {
         Some(window) => window,
-        None => WebviewWindowBuilder::new(app, &label, WebviewUrl::App(format!("overlay.html?screen={screen_id}").into()))
+        None => WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("overlay.html".into()))
             .title("Screen Capture: choose a rectangle")
             .decorations(false)
             .resizable(false)
@@ -357,25 +350,21 @@ fn overlay_ensure(app: &AppHandle, screen_id: &str, rect: &Rect) -> tauri::Resul
     Ok(window)
 }
 
-/// the windows of the screens made before they are needed: a key answers at once
+/// the window made before it is needed, its page loaded: a key answers at once
 fn overlay_warm(app: &AppHandle) {
     if let Ok(screen_list) = capture::screen_list() {
-        for screen in screen_list {
-            let _ = overlay_ensure(app, &screen.id, &screen.rect);
-        }
+        let _ = overlay_ensure(app, &capture::desktop_rect(&screen_list));
     }
 }
 
 fn overlay_end(app: &AppHandle) {
-    let _ = app.emit("scap:overlay", json!({ "kind": "end" }));
-    for (label, window) in app.webview_windows() {
-        if label.starts_with("overlay-") {
-            let _ = window.hide();
-        }
+    let _ = app.emit_to(OVERLAY, "scap:overlay", json!({ "kind": "end" }));
+    if let Some(window) = app.get_webview_window(OVERLAY) {
+        let _ = window.hide();
     }
 }
 
-/// every screen frozen and shown over itself, for a rectangle to be chosen (mode: capture | record)
+/// every screen frozen and shown over itself in one window, for a rectangle to be chosen (mode: capture | record)
 fn overlay_begin(app: &AppHandle, mode: &str) {
     let shell = shell_of(app);
     if shell.state().overlay.is_some() {
@@ -389,40 +378,46 @@ fn overlay_begin(app: &AppHandle, mode: &str) {
         return;
     };
     let token = frozen["token"].as_str().unwrap_or("").to_string();
+    let screen_list: Vec<capture::Screen> = frozen["screenList"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|screen| Some(capture::Screen { id: screen["id"].as_str()?.to_string(), name: String::new(), rect: Rect::of(&screen["rect"]).ok()?, scale: 1.0, is_primary: false }))
+        .collect();
+    let desktop = capture::desktop_rect(&screen_list);
     shell.state().overlay = Some(OverlayJob { token: token.clone(), mode: mode.to_string(), was_main_hidden });
-    for screen in frozen["screenList"].as_array().into_iter().flatten() {
-        let (Some(screen_id), Ok(rect)) = (screen["id"].as_str(), Rect::of(&screen["rect"])) else { continue };
-        if overlay_ensure(app, screen_id, &rect).is_err() {
-            continue;
+    if overlay_ensure(app, &desktop).is_err() {
+        shell.state().overlay = None;
+        core_ask(app, &shell, "frozen/drop", json!({ "token": token }));
+        if was_main_hidden {
+            main_show(app);
         }
-        let label = overlay_label(screen_id);
-        let payload = json!({ "token": token, "mode": mode, "screen": screen, "file": screen["file"] });
-        let is_loaded = shell.state().overlay_loaded.contains(&label);
-        if is_loaded {
-            let _ = app.emit_to(label.as_str(), "scap:overlay", payload);
-        } else {
-            shell.state().overlay_pending.insert(label, payload);
-        }
+        return;
+    }
+    // the page draws each screen where it stands in the window: the desktop's corner is the window's
+    let payload = json!({ "token": token, "mode": mode, "desktop": desktop.view(), "screenList": frozen["screenList"] });
+    let is_loaded = shell.state().is_overlay_loaded;
+    if is_loaded {
+        let _ = app.emit_to(OVERLAY, "scap:overlay", payload);
+    } else {
+        shell.state().overlay_pending = Some(payload);
     }
 }
 
-/// the page of an overlay window is ready to be told what to show
+/// the page of the overlay window is ready to be told what to show
 #[tauri::command]
 fn overlay_loaded(window: WebviewWindow, shell: tauri::State<'_, Arc<Shell>>) {
-    let label = window.label().to_string();
     let pending = {
         let mut state = shell.state();
-        if !state.overlay_loaded.contains(&label) {
-            state.overlay_loaded.push(label.clone());
-        }
-        state.overlay_pending.remove(&label)
+        state.is_overlay_loaded = true;
+        state.overlay_pending.take()
     };
     if let Some(payload) = pending {
-        let _ = window.emit_to(label.as_str(), "scap:overlay", payload);
+        let _ = window.emit_to(OVERLAY, "scap:overlay", payload);
     }
 }
 
-/// an overlay window has drawn its screen: shown now, so the screen never flashes
+/// the overlay window has drawn the screens: shown now, so the screen never flashes, and given the keys
 #[tauri::command]
 fn overlay_ready(window: WebviewWindow, shell: tauri::State<'_, Arc<Shell>>, token: String) {
     if !shell.state().overlay.as_ref().is_some_and(|job| job.token == token) {
@@ -430,15 +425,7 @@ fn overlay_ready(window: WebviewWindow, shell: tauri::State<'_, Arc<Shell>>, tok
     }
     let _ = window.show();
     let _ = window.set_always_on_top(true);
-    // the keys go to the window under the pointer
-    let (x, y) = capture::pointer_position();
-    let is_under_pointer = match (window.outer_position(), window.outer_size()) {
-        (Ok(position), Ok(size)) => Rect::new(position.x, position.y, size.width, size.height).contains(x, y),
-        _ => true,
-    };
-    if is_under_pointer {
-        let _ = window.set_focus();
-    }
+    let _ = window.set_focus();
 }
 
 #[tauri::command]
@@ -458,9 +445,9 @@ async fn overlay_cancel(app: AppHandle, token: String) -> Result<(), String> {
     Ok(())
 }
 
-/// a rectangle was chosen on a screen (in the pixels of that screen)
+/// a rectangle was chosen, in the pixels of the desktop (it may reach across screens)
 #[tauri::command]
-async fn overlay_done(app: AppHandle, token: String, screen_id: String, rect: Value) -> Result<(), String> {
+async fn overlay_done(app: AppHandle, token: String, rect: Value) -> Result<(), String> {
     let shell = shell_of(&app);
     let Some(job) = ({
         let mut state = shell.state();
@@ -471,16 +458,19 @@ async fn overlay_done(app: AppHandle, token: String, screen_id: String, rect: Va
     overlay_end(&app);
     tauri::async_runtime::spawn_blocking(move || {
         if job.mode == "record" {
-            // the rectangle on the desktop: the screen's own place added
-            let screen = capture::screen_list().ok().and_then(|list| list.into_iter().find(|screen| screen.id == screen_id));
             shell.core.call("frozen/drop", &json!({ "token": job.token }));
-            let Some((screen, inside)) = screen.zip(Rect::of(&rect).ok()) else { return };
+            let Ok(rect) = Rect::of(&rect) else {
+                if job.was_main_hidden {
+                    main_show(&app);
+                }
+                return;
+            };
             // the overlay is off the screen before the first frame is read
             std::thread::sleep(Duration::from_millis(120));
-            area_begin(&app, &shell, Rect::new(screen.rect.x + inside.x, screen.rect.y + inside.y, inside.width, inside.height), job.was_main_hidden);
+            area_begin(&app, &shell, rect, job.was_main_hidden);
             return;
         }
-        match core_ask(&app, &shell, "frozen/crop", json!({ "token": job.token, "screenId": screen_id, "rect": rect })) {
+        match core_ask(&app, &shell, "frozen/crop", json!({ "token": job.token, "rect": rect })) {
             Some(answer) => capture_after(&app, &shell, &answer, job.was_main_hidden),
             None => {
                 if job.was_main_hidden {
@@ -881,15 +871,15 @@ fn hotkey_global_state(shell: tauri::State<'_, Arc<Shell>>) -> Vec<Value> {
 // ---- the apis --------------------------------------------------------------------------------------
 
 /// what the window answers itself, before the core is asked: the clipboard
-fn shell_call(app: &AppHandle, shell: &Shell, name: &str, bytes: &[u8]) -> Option<Value> {
+fn shell_call(app: &AppHandle, shell: &Shell, name: &str, param: &Value, bytes: &[u8]) -> Option<Value> {
     let answer = |result: Result<Value, String>| match result {
         Ok(data) => json!({ "code": 0, "message": "", "data": data }),
         Err(message) => json!({ "code": -5, "message": message, "data": null }),
     };
     match name {
-        "shell/clipboard/copy" => Some(answer(clipboard_image_set(bytes).map(|_| json!({})))),
+        "shell/clipboard/copy" => Some(answer(clipboard_image_set(bytes, param["name"].as_str().unwrap_or("")).map(|_| json!({})))),
         "shell/clipboard/copyText" => Some(answer(clipboard_text_set(bytes).map(|_| json!({})))),
-        "shell/clipboard/text" => Some(answer(clipboard_text_get().map(|text| json!({ "text": text })))),
+        "shell/clipboard/text" => Some(answer(common_clipboard::text_get().map(|text| json!({ "text": text })).map_err(|error| error.message))),
         "shell/clipboard/paste" => Some(match clipboard_image_get() {
             Ok(png) => shell.core.call_bytes("capture/add", &json!({ "mode": "paste" }), &png),
             Err(message) => answer(Err(message)),
@@ -903,7 +893,7 @@ fn shell_call(app: &AppHandle, shell: &Shell, name: &str, bytes: &[u8]) -> Optio
 
 fn api_run(app: &AppHandle, name: &str, param: &Value, bytes: &[u8]) -> Value {
     let shell = shell_of(app);
-    let answer = shell_call(app, &shell, name, bytes).unwrap_or_else(|| shell.core.call_bytes(name, param, bytes));
+    let answer = shell_call(app, &shell, name, param, bytes).unwrap_or_else(|| shell.core.call_bytes(name, param, bytes));
     if std::env::var_os("SCAP_API_LOG").is_some() {
         eprintln!("api {name} -> {}", answer["code"]);
     }
@@ -1140,4 +1130,31 @@ fn main() {
                 }
             }
         });
+}
+
+// the clipboard itself: it replaces what the clipboard of the session holds, so it is run by name
+// (cargo test -- --ignored), on Windows, in a session of its own (over SSH)
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "replaces what the clipboard holds"]
+    fn an_image_copied_has_the_name_of_its_tab_and_nothing_else_its_file_keeps() {
+        let rgba: Vec<u8> = (0..40 * 20u32).flat_map(|at| [(at % 250) as u8, 80, 160, 255]).collect();
+        let frame = capture::Frame::from_rgba(40, 20, rgba);
+        // a file keeping a drawing to be edited again
+        let file = common_png_text::png_text_put(&scap::image_ops::png_encode(&frame, true).unwrap(), "application/vnd.example+json", "{ }").unwrap();
+        clipboard_image_set(&file, "20261219_21090000+09").unwrap();
+        let mut png = Vec::new();
+        {
+            let _open = clipboard_win::Clipboard::new_attempts(10).unwrap();
+            clipboard_win::raw::get_vec(clipboard_win::raw::register_format("PNG").unwrap().get(), &mut png).unwrap();
+        }
+        assert_eq!(common_png_text::png_text_of(&png, common_clipboard::TITLE_KEYWORD).unwrap().as_deref(), Some("20261219_21090000+09"));
+        assert!(common_png_text::png_text_of(&png, "application/vnd.example+json").unwrap().is_none());
+        assert_eq!(scap::image_ops::decode(&png).unwrap().rgba(), frame.rgba());
+        // pasted into the program again: the same pixels
+        assert_eq!(scap::image_ops::decode(&clipboard_image_get().unwrap()).unwrap().rgba(), frame.rgba());
+    }
 }

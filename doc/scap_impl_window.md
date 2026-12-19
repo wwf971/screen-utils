@@ -6,7 +6,7 @@
 
 | what | |
 | --- | --- |
-| `api_call { name, param }`, `api_call_bytes` (the bytes are the body, the name and the value come in headers) | an api of the core, run apart from the windows. Four names are answered by the window before the core is asked: `shell/clipboard/copy` (bytes: a PNG put on the clipboard), `shell/clipboard/paste` (an image of the clipboard made a tab), `shell/clipboard/copyText` (bytes: a text, UTF-8, put on the clipboard: the shapes copied), `shell/clipboard/text` (`{ text }`: what the clipboard holds as a text, empty when none). After `hotkey/set` and `config/import` the keys of the system are registered again |
+| `api_call { name, param }`, `api_call_bytes` (the bytes are the body, the name and the value come in headers) | an api of the core, run apart from the windows. Four names are answered by the window before the core is asked: `shell/clipboard/copy` (`{ name }`, bytes: a PNG put on the clipboard, the name of its tab its title), `shell/clipboard/paste` (an image of the clipboard made a tab), `shell/clipboard/copyText` (bytes: a text, UTF-8, put on the clipboard: the shapes copied), `shell/clipboard/text` (`{ text }`: what the clipboard holds as a text, empty when none). After `hotkey/set` and `config/import` the keys of the system are registered again |
 | `scap:` (`http://scap.localhost/` on Windows) | the files of the core (`file/{place}`), a part of a file when a part is asked (a video played or sought from its middle: only that part is read, an open-ended part given 4 MiB at a time, so a long video is never read whole), readable by a canvas of the pages (`Access-Control-Allow-Origin`) |
 | `command_run { api, params }` | a command of the whole app ([scap_impl_hotkey.md](scap_impl_hotkey.md#commands)): from a page, the tray, a key of the system |
 | `scap:session`, `scap:record`, `scap:notice`, `scap:command` | what the window tells the editor: the session after a capture, the state of a recording, something to say, a command to run |
@@ -23,15 +23,16 @@
 a key, the tray, a button ──► command_do("capture/region")
   the editor in sight, and a person wants it hidden?   ──► hidden (at once: window_plain), a moment waited
   frozen/take                                          ──► every screen read and held
-  one window a screen (overlay-{screen}), placed over the whole of it, told what to show
-  its page has drawn the screen (overlay_ready)        ──► shown; the one under the pointer takes the keys
-  a rectangle let go (overlay_done)                    ──► the windows hidden; frozen/crop: a capture, a tab
+  one window over every screen (overlay), placed over the rectangle holding them, told what to show
+  its page has drawn the screens (overlay_ready)       ──► shown, and given the keys
+  a rectangle let go (overlay_done)                    ──► the window hidden; frozen/crop: a capture, a tab
   what follows (capture_after)                         ──► the editor told; copied, saved at once, the editor shown,
                                                            each when a person set so
 ```
 
-- **The windows of the screens are made when the app starts** (`overlay_warm`), hidden, their page loaded: a key answers at once. A screen that appears later gets its window at the first capture; a window whose page is not ready yet is told once it is (`overlay_loaded`).
-- **A window is placed in the pixels of its screen** (`overlay_place`), and placed once more when the system gave it another size on a screen of another scaling.
+- **One window over every screen, so a rectangle is dragged across screens** (since 2026-12-16; it was a window a screen, and a drag stayed on the screen it began on): the rectangle holding every screen, in the pixels of the desktop. Its scaling is that of the screen holding the most of it; the page works in physical pixels whatever it is (a point of the pointer times the window's scaling), and measures what stands beside the pointer in the points of the screen under it.
+- **The window is made when the app starts** (`overlay_warm`), hidden, its page loaded: a key answers at once. It is placed again at each capture (screens added, moved or taken away since); a page not ready yet is told once it is (`overlay_loaded`).
+- **It is placed in the pixels of the desktop** (`overlay_place`), and placed again (up to three times) while the system gives it another size: moved over screens of other scalings, a window is resized to its new scaling.
 - The screen, the window in front and the last rectangle again are read at once, with no rectangle to choose (`capture_direct`).
 - No capture starts while one is being chosen, nor while a recording goes.
 
@@ -50,7 +51,8 @@ The same command, the bar's *Stop* or the tray ends it: the windows closed, `rec
 
 - **The tray**: the commands of the whole app, the editor on a left click. Its words come from the editor (`tray_words_set`): the page knows the language.
 - **The keys of the whole system** are registered at the start and after every `hotkey/set` (`hotkey_register`); what the system refuses is kept and answered by `hotkey_global_state` ([scap_impl_hotkey.md](scap_impl_hotkey.md#keys-of-the-whole-system)).
-- **The clipboard** (arboard): an image as pixels, both ways; a text both ways (the shapes copied from an image are a text: [scap_impl_ui.md](scap_impl_ui.md#shapes-copied)).
+- **The clipboard** (rust-common's `common-clipboard`): an image put on it and taken from it; a text both ways (the shapes copied from an image are a text: [scap_impl_ui.md](scap_impl_ui.md#shapes-copied)).
+- **An image copied keeps the name of its tab.** The clipboard has no place for a name: a program pasting an image names it itself (a browser: `image.png`, always). So the name goes in the picture, as the *Title* of its PNG (Windows). A program taking the PNG as it is reads it there: a page of a browser gets its very bytes, and the live editor of notes names the picture by it (`@Yamd/code-mirror/doc/file-take.md`). Everywhere else it is a picture as any other. Nothing else the file of a capture keeps (a drawing to be edited again) goes with it.
 
 ## The data folder
 
