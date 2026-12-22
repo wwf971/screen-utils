@@ -2,7 +2,7 @@
 
 # The pages
 
-Three pages (`app/frontend/`: `index.html`, `overlay.html`, `record.html`), built by vite into the windows. The editor is React with react-comp-misc's Material UI kit; the two small pages are plain script, there the moment they are needed.
+Four pages (`app/frontend/`: `index.html`, `overlay.html`, `countdown.html`, `record.html`), built by vite into the windows. The editor is React with react-comp-misc's Material UI kit; the small pages are plain script, there the moment they are needed.
 
 <a id="the-editor"></a>
 
@@ -39,6 +39,8 @@ The window of a classic desktop program, every line of it a general component of
 
 <a id="the-store"></a>**The store** (`src/store.js`): the session as the core keeps it, the config, the keys, and what is of the page alone (the tool in hand, the zoom of each tab, the rectangle selected, what can be undone). **The core is the truth of the tabs**: every change of them is an api whose answer is the session after it; the window tells the page a capture taken by a key of the system (`scap:session`), and the page reads the session again whenever it comes back into sight.
 
+<a id="a-session-applied"></a>**The session of an answer is applied to the one held, never put in its place** (`sessionSet`): a tab, a closed tab, a capture of the trashbin stays the object it is, and of it only the keys that differ are changed; a list is another list only when what it holds, or its order, is another; what a capture holds below its own keys (its shapes, where it was saved) is taken whole when it differs, never changed inside. So an answer that changes nothing draws nothing, and one that changes a tab draws that tab: with a hundred tabs open, every answer used to draw the whole editor again (the session a new object, every tab with it). A tab of the line (`TabStrip` of the kit) is drawn again only when what it shows changed, so showing another tab draws two tabs. **A tab is shown at once and kept by the core after** (`tabActivate`); tabs gone through quickly are answered one after the other, and while an activation is on its way an answer to something asked before it does not show the earlier tab again. Measured with the session of a person (91 tabs, 2026-12-22): the page's own work for a tab shown fell from 35 ms to 12, checked by a script walking the editor in a browser over a copy of that data folder (tabs shown, gone through quickly, drawn on, undone, renamed, dragged, closed, a capture taken).
+
 <a id="the-canvas"></a>
 
 ## The canvas
@@ -65,6 +67,7 @@ The window of a classic desktop program, every line of it a general component of
 - **The toolbar's Save button asks where** (*Save as*); Save itself is Ctrl+S and the first entry of the button's menu, which also holds *Save all*, *Keep the drawing editable in saved PNGs* (checked: `save.isEditKept`, [scap_core.md](scap_core.md#a-drawing-kept-in-its-file)), *Show in folder*, *Delete the saved file* and *Forget* ([scap_core.md](scap_core.md#forget)).
 - **The trashbin is a button of the toolbar** (*Trashbin*, between Paste and Settings), the count of what waits in it on its icon (the kit's `ToolRibbon` `badge`); also *Tab › Trashbin…* and the right click on a tab.
 - **A file dropped on the window opens as a tab** (the window tells the page `scap:drop`; any number at once), as *File › Open* does ([scap_core.md](scap_core.md#a-file-opened)): a file a tab holds shows that tab, a closed one reopened; what is no PNG, JPEG, WebP or BMP, or is broken, is said and makes no tab. While files are held over the window, a dashed frame says *Let go to open as tabs*.
+- <a id="a-delay"></a>**The delay before a screenshot** (`capture.delaySeconds`; *Capture › Delay*, the menu of the screenshot button, the tray, the settings): *No delay*, those the core offers (3, 5, 10 s: `delayList` of `app/info`), *Custom delay…* (`DelayDialog`: 1 to 3600 s), the one set ticked. While one is set, the toolbar's button wears it (*5 s*). While a screenshot waits, `countdown.html` (`src/countdown/main.js`) says how long is left, with *Now* and *Cancel* ([scap_impl_window.md](scap_impl_window.md#a-screenshot-after-a-delay)). In a browser the wait is made with no countdown shown.
 - **Keep the editor in sight while capturing** (*Capture*, the menu of the screenshot button; a command a key can run): a checked entry, the setting `capture.isWindowHidden` the other way, written at once: screenshots of the app itself.
 - **Save** writes the picture into the save folder under the name of the capture (or asks where, each time, when a person set so); **Save as…** always asks. A capture saved once goes on being saved where it is.
 

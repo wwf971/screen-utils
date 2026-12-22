@@ -105,6 +105,14 @@ fn an_image_is_changed_undone_and_saved_under_its_name() {
     assert_eq!(refused(&api, "config/set", json!({ "key": "save.nameFormat", "value": "${date}${bad}" })), -1);
     assert_eq!(refused(&api, "config/set", json!({ "key": "save.zone", "value": "Mars/Base" })), -1);
     assert_eq!(refused(&api, "config/set", json!({ "key": "save.jpgQuality", "value": 500 })), -1);
+    // the delay of a screenshot: none at first, those offered and any other of its range taken
+    assert_eq!(ask(&api, "config/get", json!({}))["value"]["capture.delaySeconds"], json!(0));
+    for seconds in ask(&api, "app/info", json!({}))["delayList"].as_array().unwrap().iter().chain([&json!(7)]) {
+        assert_eq!(&ask(&api, "config/set", json!({ "key": "capture.delaySeconds", "value": seconds }))["value"]["capture.delaySeconds"], seconds);
+    }
+    for bad in [json!(-1), json!(3601), json!("5")] {
+        assert_eq!(refused(&api, "config/set", json!({ "key": "capture.delaySeconds", "value": bad })), -1);
+    }
 
     let taken = ask(&api, "capture/take", json!({ "mode": "screen" }));
     let id = taken["id"].as_str().unwrap().to_string();
@@ -801,4 +809,56 @@ fn a_whiteboard_is_a_new_tab_of_one_color_and_its_size_is_kept_within_bounds() {
     assert_eq!(refused(&api, "capture/blank", json!({ "width": 16384, "height": 16384 })), -1);
     assert_eq!(refused(&api, "capture/blank", json!({ "width": 100, "height": 100, "color": "red" })), -1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the store remembers of the items it read or wrote (store.rs: a write asks the workspace for nothing
+/// it knows) is asked of the workspace again when it no longer holds: an item made or removed by another
+/// copy of the app on the same folder. And the session, written at every change of the tabs, keeps one
+/// event of its writes, not one a write.
+#[test]
+fn what_the_store_remembers_is_asked_again_when_it_no_longer_holds() {
+    if !stand_in() {
+        return;
+    }
+    let dir = data_dir("remembered");
+    let api = Api::open(&dir).unwrap();
+    // another copy makes the first items of the workspace: this one, which read it empty, writes over them
+    let other = Api::open(&dir).unwrap();
+    ask(&other, "capture/take", json!({ "mode": "region", "rect": { "x": 0, "y": 0, "width": 200, "height": 100 } }));
+    let first = ask(&api, "capture/take", json!({ "mode": "region", "rect": { "x": 10, "y": 10, "width": 300, "height": 200 } }));
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let version = first["session"]["tabList"][0]["imageVersion"].as_str().unwrap().to_string();
+    assert!(api.file_get(&format!("capture/{first_id}/{version}")).is_ok());
+
+    // another copy, which reads the workspace as it stands now, removes that capture for good
+    let other = Api::open(&dir).unwrap();
+    ask(&other, "tab/release", json!({ "id": first_id }));
+    ask(&other, "trash/clear", json!({}));
+    // its image is gone, and said so: no file of something else is answered
+    assert!(api.file_get(&format!("capture/{first_id}/{version}")).is_err());
+    // what is drawn over it is still kept: its item is made again
+    let shape = json!({ "id": "s1", "kind": "rect", "x": 1, "y": 1, "w": 10, "h": 10 });
+    let drawn = ask(&api, "capture/state/set", json!({ "id": first_id, "annotationList": [shape] }));
+    assert_eq!(drawn["session"]["tabList"][0]["annotationList"].as_array().unwrap().len(), 1);
+    // and removing it here, where it is remembered with its image, is no failure
+    ask(&api, "tab/release", json!({ "id": first_id }));
+    ask(&api, "trash/clear", json!({}));
+
+    // the tabs changed many times: the session keeps the event of its last write alone
+    let second_id = ask(&api, "capture/take", json!({ "mode": "window" }))["id"].as_str().unwrap().to_string();
+    let third_id = ask(&api, "capture/take", json!({ "mode": "repeat" }))["id"].as_str().unwrap().to_string();
+    for _ in 0..4 {
+        ask(&api, "tab/activate", json!({ "id": second_id }));
+        ask(&api, "tab/activate", json!({ "id": third_id }));
+    }
+    let object_root = dir.join("workspace").join(".doc-page").join("object-frontend");
+    let captures = std::fs::read_dir(&object_root).unwrap().filter_map(|one| one.ok()).map(|one| one.path()).find(|one| one.to_string_lossy().ends_with("--Captures")).unwrap();
+    let session_dir = std::fs::read_dir(captures.join("item").join("local").join("session")).unwrap().next().unwrap().unwrap().path();
+    let meta = std::fs::read_to_string(session_dir.join("item.yaml")).unwrap();
+    assert_eq!(meta.matches("eventType: updateInPlace").count(), 1, "{meta}");
+    // read again from the files, the tabs are those
+    let again = Api::open(&dir).unwrap();
+    let session = ask(&again, "session/get", json!({}));
+    assert_eq!(session["tabList"].as_array().unwrap().iter().map(|tab| tab["id"].as_str().unwrap().to_string()).collect::<Vec<_>>(), vec![second_id, third_id.clone()]);
+    assert_eq!(session["activeId"], json!(third_id));
 }

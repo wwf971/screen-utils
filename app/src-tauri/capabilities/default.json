@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the pages of the app may ask of their windows: the commands of the app itself (the apis of the core, a command run, the frozen screen answered), what the window tells them, its title, the bar of a recording dragged, the system's dialogs to choose a file or a folder, a file shown in the file manager or opened",
+  "description": "What the pages of the app may ask of their windows: the commands of the app itself (the apis of the core, a command run, the frozen screen answered), what the window tells them, its title, the bar of a recording and the countdown dragged, the system's dialogs to choose a file or a folder, a file shown in the file manager or opened",
   "windows": [
     "main",
     "overlay",
+    "countdown",
     "record-*"
   ],
   "permissions": [

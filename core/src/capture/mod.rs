@@ -152,6 +152,16 @@ pub fn window_plain(handle: isize) {
     let _ = handle;
 }
 
+/// A window of the app shown without being made the one in front: the menus open in another program stay
+/// open, and the window in front stays the one it was. Whether it was shown so (Windows alone)
+pub fn window_show_behind_focus(handle: isize) -> bool {
+    #[cfg(windows)]
+    win::window_show_behind_focus(handle);
+    #[cfg(not(windows))]
+    let _ = handle;
+    cfg!(windows)
+}
+
 /// A window of the app made a ring: only its edge, `margin` wide, is the window, so what is pressed inside
 /// it reaches the windows under it (the frame of a recording, its handles on the edge). Windows alone;
 /// elsewhere the window stays whole.

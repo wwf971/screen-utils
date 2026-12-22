@@ -19,7 +19,7 @@ const read = (file) => fs.readFileSync(file, 'utf8');
 function wordList() {
   const found = new Set();
   const add = (text) => found.add(text.replace(/\\'/g, "'").replace(/\\"/g, '"'));
-  const fileList = fs.readdirSync(src, { recursive: true }).map(String).filter((name) => /\.jsx?$/.test(name) && !/i18n|overlay|record/.test(name));
+  const fileList = fs.readdirSync(src, { recursive: true }).map(String).filter((name) => /\.jsx?$/.test(name) && !/i18n|overlay|record|countdown/.test(name));
   for (const name of fileList) {
     const text = read(path.join(src, name));
     for (const match of text.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)) add(match[1]);

@@ -168,7 +168,7 @@ The settings are **semantic config** of the app: keys declared by the app (`core
 | group | keys |
 | --- | --- |
 | save | `save.dir`, `save.nameFormat` (the file name pattern), `save.zone`, `save.format` (png, jpg), `save.jpgQuality`, `save.isEditKept` (off: [a drawing kept in its file](#a-drawing-kept-in-its-file)), `save.isAskEachTime` |
-| capture | `capture.isPointerIncluded`, `capture.isWindowHidden`, `capture.isWindowShown`, `capture.isCopied`, `capture.isSavedAtOnce` |
+| capture | `capture.delaySeconds` (0: at once; else how long every screenshot waits before it is taken, up to an hour: [the countdown](scap_impl_window.md#a-screenshot-after-a-delay)), `capture.isPointerIncluded`, `capture.isWindowHidden`, `capture.isWindowShown`, `capture.isCopied`, `capture.isSavedAtOnce` |
 | record | `record.format` (mp4, gif), `record.fps`, `record.startMode` (`instant`: recorded as soon as the rectangle is chosen; `ready`: the rectangle stays to be moved and resized, recorded on *Start*), `record.keyFrameSeconds` (1: a key frame of an mp4 each second, where a lossless cut may be made), `record.isPointerIncluded` |
 | edit | `edit.mode`: `everyday` (the default: a press on a shape selects it whatever tool is in hand) or `precise` (a tool draws wherever it is pressed, Select alone selects); `edit.textResize`: how a text follows its box resized, `wrap` (the default: its letters keep their size, the width breaks its lines) or `scale` (its letters grow and shrink with the box) |
 | tab | `tab.closedKeepCount`, `trash.keepDays` |

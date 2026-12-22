@@ -192,6 +192,14 @@ pub fn window_ring(handle: isize, width: u32, height: u32, margin: u32) {
     }
 }
 
+/// the window system of Tauri shows a window made hidden with SW_SHOW, which takes the focus
+pub fn window_show_behind_focus(handle: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+    unsafe {
+        let _ = ShowWindow(HWND(handle as *mut c_void), SW_SHOWNOACTIVATE);
+    }
+}
+
 pub fn mouse_left_down() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }

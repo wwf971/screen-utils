@@ -99,17 +99,22 @@ impl Capture {
 
     /// what it looks like now, as one text: the version of its image and what is drawn over it
     pub fn stamp(&self) -> String {
-        if self.annotation_list.is_empty() { self.image_version.clone() } else { format!("{}:{}", self.image_version, text_hash(&Value::Array(self.annotation_list.clone()).to_string())) }
+        if self.annotation_list.is_empty() { self.image_version.clone() } else { format!("{}:{}", self.image_version, text_hash(&serde_json::to_string(&self.annotation_list).unwrap_or_default())) }
     }
 
     /// whether it holds something no file holds: never saved, changed since it was saved, or its file
     /// deleted or gone (a picture; a recording is its file)
     pub fn is_dirty(&self) -> bool {
+        self.kind != "record" && self.is_dirty_with(self.is_file_found())
+    }
+
+    /// the same, of a picture whose file was already looked for
+    fn is_dirty_with(&self, is_file_found: bool) -> bool {
         if self.kind == "record" {
             return false;
         }
         match &self.saved {
-            Some(saved) => saved.stamp != self.stamp() || !self.is_file_found(),
+            Some(saved) => !is_file_found || saved.stamp != self.stamp(),
             None => true,
         }
     }
@@ -121,9 +126,10 @@ impl Capture {
 
     pub fn view(&self) -> Value {
         let mut view = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
-        view["isDirty"] = json!(self.is_dirty());
-        // its file, read once: there or not, and its size
+        // its file, read once: there or not, and its size (the session is answered after every change of
+        // the tabs: a file looked for twice a capture is felt where there are many)
         let meta = self.saved.as_ref().and_then(|saved| std::fs::metadata(&saved.path).ok()).filter(|meta| meta.is_file());
+        view["isDirty"] = json!(self.is_dirty_with(meta.is_some()));
         view["isFileFound"] = json!(meta.is_some());
         view["fileSize"] = json!(meta.map(|meta| meta.len()));
         view
@@ -189,9 +195,10 @@ impl Session {
     /// the session as the store keeps it; a tab whose capture is gone is dropped
     pub fn read(store: &Store) -> Session {
         let mut data: SessionData = store.data_get(KIND_SESSION).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+        let mut data_by_key = store.data_by_key(KIND_CAPTURE);
         let mut capture_by_id = HashMap::new();
         for id in data.tab_list.iter().chain(data.closed_list.iter().map(|closed| &closed.id)).chain(data.trash_list.iter().map(|trashed| &trashed.id)) {
-            if let Some(capture) = store.data_get(&capture_key(id)).and_then(|value| serde_json::from_value::<Capture>(value).ok()).filter(|capture| capture.id == *id) {
+            if let Some(capture) = data_by_key.remove(&capture_key(id)).and_then(|value| serde_json::from_value::<Capture>(value).ok()).filter(|capture| capture.id == *id) {
                 capture_by_id.insert(id.clone(), capture);
             }
         }

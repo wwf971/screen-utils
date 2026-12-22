@@ -23,7 +23,7 @@ What a person can ask the app to do is a **command** with a name (`core/src/comm
 | who runs it | commands | |
 | --- | --- | --- |
 | the window (`command_do`) | `capture/region`, `capture/screen`, `capture/window`, `capture/repeat`, `record/toggle`, `record/pause`, `window/show`, `app/quit` | they act on the screen and the app as a whole, whatever program has the focus: they may be keys of the whole system (`isGlobalAllowed`) |
-| the editor (`commandRun`) | `file/*`, `edit/*`, `tab/*`, `view/*`, `tool/*`, `settings/open` | they act on what the editor shows; from the tray or a key of the system, the window shows the editor and hands them on (`scap:command`) |
+| the editor (`commandRun`) | `file/*`, `edit/*`, `tab/*`, `view/*`, `tool/*`, `settings/open`, `capture/editorKept`, `capture/delay` (`{ seconds }` sets the delay, none asks for it) | they act on what the editor shows; from the tray or a key of the system, the window shows the editor and hands them on (`scap:command`) |
 
 A command that cannot be run now says why (`commandWhyNot`): the entry of a menu and the button of the toolbar are greyed out with that reason under the pointer.
 

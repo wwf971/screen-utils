@@ -31,7 +31,7 @@ node script-build/run-build.js win     # build/win/ScreenCapture.exe: one file, 
 node script-build/run-build.js mac     # build/mac/ScreenCapture.app (the stand-in screen)
 ```
 
-The Windows build needs the Rust target `x86_64-pc-windows-msvc`, `cargo-xwin` and LLVM (`brew install llvm lld`), as the Migration check execution tool's does (`@react-doc-apps/db-migration/rust-check-exec/README.md`). On the machine the exe needs the WebView2 runtime (part of Windows 11) and nothing else. The icon: `app/icon/{date}/icon.svg`, its files derived by db-migration-tool's `icon_derive.py`.
+The Windows build needs the Rust target `x86_64-pc-windows-msvc`, `cargo-xwin` and LLVM (`brew install llvm lld`), as the Migration check execution tool's does (`@react-doc-apps/db-migration/rust-check-exec/README.md`). On the machine the exe needs the WebView2 runtime (part of Windows 11) and nothing else. The icon: `app/icon/`, given out by the icon factory (`@icon-factory/README.md`), where it is drawn and kept in versions.
 
 <a id="delivering"></a>
 
@@ -44,13 +44,13 @@ launch-dev sc-win              # (screen-capture-win, scap-win) build win, then 
 `copy_to_dest.py` stands beside the repository (it names the test machine) and copies the exe to `Project-Code/.cache/screen-capture/app/` on pc-x17 when it is newer. The app keeps its data in `.cache/screen-capture/data/` there (`{exe dir}/../data`), which no delivery touches. **While the app runs on the machine (in its window or in the tray) its file cannot be replaced**, so the script, when the exe is newer than the one there:
 
 1. finds the delivered app running (over ssh: the processes `ScreenCapture.exe` run from `app/`; a test instance in another folder is not it);
-2. **leaves it running when it is taking a capture**: the windows it shows are read in the desktop session (a PowerShell script run by a scheduled task: an app's windows are seen there alone); one titled *Screen Capture: choose a rectangle* or *Screen Capture: recording* is a capture going, and nothing is replaced (send again once it is done). Windows that cannot be read leave it running too;
+2. **leaves it running when it is taking a capture**: the windows it shows are read in the desktop session (a PowerShell script run by a scheduled task: an app's windows are seen there alone); one titled *Screen Capture: counting down*, *Screen Capture: choose a rectangle* or *Screen Capture: recording* is a capture going, and nothing is replaced (send again once it is done). Windows that cannot be read leave it running too;
 3. asks it to quit, as *Quit* of its tray does: `ScreenCapture.exe --quit` run in the desktop session by a scheduled task (an app started over ssh has no desktop), and waits for it to end (20 s);
 4. **ends it by force** (`taskkill /f`) when it did not quit: a version before `--quit`, or one that did not answer;
 5. copies the exe;
 6. starts it again in its tray (`--hidden`).
 
-**A quit first, a kill only when it does not quit**: a process killed leaves its icon in the tray, a second icon beside the new one, until the pointer passes over it. Should it still run after the kill, its file is renamed (`ScreenCapture.old-{time}.exe`; Windows lets a running exe be renamed) and the new one put in place for its next start; the old files are removed by a later delivery, once nothing runs them. The scheduled tasks and their files (`scap-deliver-*`, beside `app/`) are removed after.
+**A quit first, a kill only when it does not quit**: a process killed leaves its icon in the tray until the next start takes it away ([scap_impl_window.md](scap_impl_window.md#the-tray-the-keys-the-clipboard)); one of a version before that stays until the pointer passes over it. Should it still run after the kill, its file is renamed (`ScreenCapture.old-{time}.exe`; Windows lets a running exe be renamed) and the new one put in place for its next start; the old files are removed by a later delivery, once nothing runs them. The scheduled tasks and their files (`scap-deliver-*`, beside `app/`) are removed after.
 
 <a id="releasing"></a>
 

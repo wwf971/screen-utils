@@ -652,7 +652,7 @@ impl Api {
     fn dispatch(&self, name: &str, param: &Value, bytes: &[u8]) -> Result<Value> {
         match name {
             "app/info" => Ok(json!({
-                "name": APP_NAME, "version": APP_VERSION, "isCaptureReal": capture::is_real(), "recordFormatList": record::format_list(),
+                "name": APP_NAME, "version": APP_VERSION, "isCaptureReal": capture::is_real(), "recordFormatList": record::format_list(), "delayList": crate::config::DELAY_LIST,
                 "dataDir": self.data_dir.to_string_lossy(), "workspaceDir": self.lock().store.workspace_dir().to_string_lossy(), "platform": std::env::consts::OS,
                 "dataDirSaid": self.location().said, "defaultDataDir": self.location().default_dir.to_string_lossy(), "isDataDirFixed": self.location().is_fixed, "dataDirProblem": self.location().problem,
             })),

@@ -77,7 +77,7 @@ export const CaptureTable = observer(function CaptureTable() {
       <VirtualTable tableId="captures" label={t('Captures')}
         columnList={COLUMN_LIST.map((column) => ({ ...column, label: t(column.label) }))}
         rowCount={tabList.length} rowAt={(at) => tabList[at]} onRangeNeed={() => {}}
-        rowVersion={tabList.map((tab) => `${tab.id}:${tab.name}:${tab.isDirty}:${tab.saved?.path ?? ''}`).join('|')}
+        rowVersion={tabList.map((tab) => `${tab.id}:${tab.name}:${tab.isDirty}:${tab.saved?.path ?? ''}:${tab.isFileFound}:${tab.width}x${tab.height}`).join('|')}
         selection={store.tableSelection} onSelectionChange={(next) => { store.tableSelection = next; }}
         onOpen={(at) => show(at)}
         onRowContextMenu={(at, point) => menuAtSet(point)}

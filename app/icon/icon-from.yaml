@@ -1,0 +1,10 @@
+# These files come from the icon factory (@icon-factory/README.md) and are written by it: a change
+# of the icon is made there, then given out again (icon_factory.py distribute).
+icon: screen-capture
+version: v01_20261212_1611+09
+set: desktop
+hashByFile:
+  icon.svg: da53948a39f43431
+  icon-1024.png: 0008b3502a2c116a
+  icon.ico: 49f757d6327a8ee3
+  icon.icns: 4726cf66c20d1263

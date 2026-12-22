@@ -26,9 +26,9 @@
       "nsis"
     ],
     "icon": [
-      "../icon/20261212/icon-1024.png",
-      "../icon/20261212/icon.icns",
-      "../icon/20261212/icon.ico"
+      "../icon/icon-1024.png",
+      "../icon/icon.icns",
+      "../icon/icon.ico"
     ],
     "windows": {
       "webviewInstallMode": {

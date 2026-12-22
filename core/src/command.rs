@@ -21,6 +21,7 @@ pub const COMMAND_LIST: &[Command] = &[
     command("capture/screen", "Capture", "Capture the screen", true),
     command("capture/window", "Capture", "Capture the window in front", true),
     command("capture/repeat", "Capture", "Capture the last rectangle again", true),
+    command("capture/delay", "Capture", "Delay before a screenshot…", false),
     command("capture/editorKept", "Capture", "Keep the editor in sight while capturing", false),
     command("record/toggle", "Record", "Record a rectangle / stop recording", true),
     command("record/pause", "Record", "Pause or go on recording", true),

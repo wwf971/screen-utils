@@ -46,6 +46,7 @@ import RedoOutlined from '@mui/icons-material/RedoOutlined';
 import ReplayOutlined from '@mui/icons-material/ReplayOutlined';
 import RestoreFromTrashOutlined from '@mui/icons-material/RestoreFromTrashOutlined';
 import SaveOutlined from '@mui/icons-material/SaveOutlined';
+import TimerOutlined from '@mui/icons-material/TimerOutlined';
 import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
 import StopCircleOutlined from '@mui/icons-material/StopCircleOutlined';
 import TitleOutlined from '@mui/icons-material/TitleOutlined';
@@ -76,6 +77,7 @@ import { CompressView } from './CompressView.jsx';
 import { EditorCanvas } from './EditorCanvas.jsx';
 import { SendDialog } from './SendDialog.jsx';
 import { WhiteboardDialog } from './WhiteboardDialog.jsx';
+import { DelayDialog } from './DelayDialog.jsx';
 import { DataDirDialog } from './DataDirDialog.jsx';
 import { EraserIcon } from './EraserIcon.jsx';
 import { LassoIcon } from './LassoIcon.jsx';
@@ -300,6 +302,8 @@ export const App = observer(function App() {
     const stopList = [
       windowListen('scap:session', (payload) => sessionSet(payload?.session)),
       windowListen('scap:command', (payload) => commandRun(payload.api, payload.params)),
+      // a setting changed outside the page (the delay, in the tray)
+      windowListen('scap:config', (payload) => { if (payload?.value) store.config = payload; }),
       windowListen('scap:record', (payload) => { store.recording = payload ?? null; }),
       // files dragged over the window: marked while they are over it, opened as tabs when let go
       windowListen('scap:drop', (payload) => {
@@ -323,6 +327,8 @@ export const App = observer(function App() {
   useEffect(() => {
     if (!store.isReady) return;
     const wordByApi = Object.fromEntries(store.hotkey.commandList.map((command) => [command.api, t(command.title)]));
+    // the menu of the delay: the window puts the seconds in
+    Object.assign(wordByApi, { delay: t('Delay'), 'delay/none': t('No delay'), 'delay/after': t('After {seconds} s'), 'delay/custom': t('Custom delay…'), 'delay/customSet': t('Custom delay ({seconds} s)…') });
     windowInvoke('tray_words_set', { wordByApi }).catch(() => {});
   }, [store.isReady, language.id]);
 
@@ -350,6 +356,14 @@ export const App = observer(function App() {
   const hasShapeSelected = store.shapeIdSelectedList.length > 0;
   // screenshots taken with the editor left in sight (capture.isWindowHidden off)
   const isEditorKept = store.valueOf('capture.isWindowHidden') === false;
+  // the delay before a screenshot (capture.delaySeconds), the one set ticked
+  const delay = store.delaySeconds;
+  const delayList = store.info?.delayList ?? [];
+  const isDelayCustom = delay > 0 && !delayList.includes(delay);
+  const delayEntryList = [
+    ...[0, ...delayList].map((seconds) => ({ id: `delay-${seconds}`, label: seconds ? t('After {seconds} s', { seconds }) : t('No delay'), isChecked: delay === seconds, act: () => commandRun('capture/delay', { seconds }) })),
+    { id: 'delay-custom', label: isDelayCustom ? t('Custom delay ({seconds} s)…', { seconds: delay }) : t('Custom delay…'), keyLabel: keyOf('capture/delay'), isChecked: isDelayCustom, act: () => commandRun('capture/delay') },
+  ];
   // a PNG saved keeps its drawing, to be edited again when it is opened (save.isEditKept)
   const isEditKept = store.valueOf('save.isEditKept') === true;
   const editKeptEntry = { id: 'edit-kept', label: t('Keep the drawing editable in saved PNGs'), isChecked: isEditKept, act: editKeptToggle };
@@ -372,6 +386,7 @@ export const App = observer(function App() {
     { id: 'capture', label: t('Capture'), itemList: [
       entry('capture/region', 'Capture a rectangle', { Icon: CropFreeOutlined }), entry('capture/screen', 'Capture the screen', { Icon: DesktopWindowsOutlined }),
       entry('capture/window', 'Capture the window in front', { Icon: WebAssetOutlined }), entry('capture/repeat', 'Capture the last rectangle again', { Icon: ReplayOutlined }), line,
+      { id: 'delay', label: t('Delay'), Icon: TimerOutlined, keyLabel: delay ? t('{seconds} s', { seconds: delay }) : '', itemList: delayEntryList },
       entry('capture/editorKept', 'Keep the editor in sight while capturing', { isChecked: isEditorKept }), line,
       entry('record/toggle', isRecording ? 'Stop recording' : 'Record a rectangle', { Icon: isRecording ? StopCircleOutlined : VideocamOutlined }),
       entry('record/pause', store.recording?.isPaused ? 'Go on recording' : 'Pause recording'),
@@ -415,9 +430,12 @@ export const App = observer(function App() {
     // what is sent to a folder: the tab shown, or the rows selected in the table
     button('file/send', 'Send to', DriveFileMoveOutlined, '#d8910a', { title: `${t('Send to a folder…')}${keyOf('file/send') ? ` (${keyOf('file/send')})` : ''}` }),
     line,
-    button('capture/region', 'Rectangle', CropFreeOutlined, '#171717', { menuList: [
+    // the delay set stands on the button: a screenshot that waits is no surprise
+    button('capture/region', 'Rectangle', CropFreeOutlined, '#171717', { badge: delay ? t('{seconds} s', { seconds: delay }) : 0,
+      ...(delay ? { title: `${t('Capture a rectangle')}${keyOf('capture/region') ? ` (${keyOf('capture/region')})` : ''}: ${t('After {seconds} s', { seconds: delay })}` } : {}), menuList: [
       entry('capture/region', 'Capture a rectangle', { Icon: CropFreeOutlined }), entry('capture/screen', 'Capture the screen', { Icon: DesktopWindowsOutlined }),
       entry('capture/window', 'Capture the window in front', { Icon: WebAssetOutlined }), entry('capture/repeat', 'Capture the last rectangle again', { Icon: ReplayOutlined }), line,
+      ...delayEntryList, line,
       entry('capture/editorKept', 'Keep the editor in sight while capturing', { isChecked: isEditorKept }),
     ] }),
     button('record/toggle', isRecording ? 'Stop' : 'Record', isRecording ? StopCircleOutlined : VideocamOutlined, '#e7000b', { isPressed: isRecording }),
@@ -510,6 +528,7 @@ export const App = observer(function App() {
 
       {store.dialog?.kind === 'settings' ? <SettingsDialog tab={store.dialog.tab} onClose={() => { store.dialog = null; }} /> : null}
       {store.dialog?.kind === 'resize' && isImage ? <ResizeDialog capture={active} onClose={() => { store.dialog = null; }} /> : null}
+      {store.dialog?.kind === 'delay' ? <DelayDialog onClose={() => { store.dialog = null; }} /> : null}
       {store.dialog?.kind === 'import' ? <ImportDialog plan={store.dialog.plan} onClose={() => { store.dialog = null; }} /> : null}
       {store.dialog?.kind === 'trash' ? <TrashDialog onClose={() => { store.dialog = null; }} /> : null}
       {store.dialog?.kind === 'dataDir' ? <DataDirDialog onClose={() => { store.dialog = null; }} /> : null}

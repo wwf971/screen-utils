@@ -10,11 +10,20 @@
 - the overlay as a window the calling app opens itself (a webview of its own showing `overlay.html`), for an app with windows of another kind;
 - the editor's canvas (the image, the shapes over it) as a component a page of another app draws.
 
+## What a change costs
+
+What is left after 2026-12-22 (`scap_impl.md#what-a-change-costs`), each growing with the captures kept or with the size of a picture:
+
+- **A picture is encoded before its tab is shown**: about 25 ms a million pixels (a rectangle is little; a whole 4K screen a fifth of a second). It could be encoded beside the writing of the capture, or the tab shown from the pixels held and the file written after.
+- **The app starts by reading every capture kept** (the trashbin and the closed tabs with the tabs: 0.65 s for five hundred): those out of sight could be read when their list is opened.
+- **Every answer holds the whole session** (180 KB with ninety tabs and their shapes; each saved file looked for once): the page applies it without drawing what did not change, but it is made, sent and compared at every change. An answer of what changed alone is the next step if the tabs grow by another order.
+- **A capture made is four writes of the object** (the capture, its image, the capture again with the version of its image, the session), the item list written whole at each item made: about 100 ms. One write of an item with its image would halve it; it is react-doc's core that would offer it.
+
 ## Capture
 
 - The real screens are read on Windows alone; macOS and Linux draw a stand-in.
 - A rectangle dragged across two screens of different scalings has been checked in a browser over stand-in screens, not by a person at a machine with such screens (built 2026-12-16).
-- A window or a part of one chosen by pointing at it (the window under the pointer framed); a window scrolled and captured whole; a capture after a delay; a fixed size of rectangle.
+- A window or a part of one chosen by pointing at it (the window under the pointer framed); a window scrolled and captured whole; a fixed size of rectangle.
 - A screen of high dynamic range is read as the system flattens it.
 
 ## Recording

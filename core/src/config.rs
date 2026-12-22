@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 
 pub const APP: &str = "screen-capture";
 
+/// the delays offered beside none and one typed (`capture.delaySeconds`): the menus of the editor and of
+/// the tray read them here
+pub const DELAY_LIST: &[u32] = &[3, 5, 10];
+
 /// the keys of the app, in the order a page lists them
 pub fn declare_list() -> Vec<Value> {
     vec![
@@ -19,6 +23,8 @@ pub fn declare_list() -> Vec<Value> {
         json!({ "key": "save.isEditKept", "type": "boolean", "default": false, "group": "save", "label": "Keep the drawing editable in a saved PNG",
                 "description": "A PNG saved then holds its shapes and the picture under them: opened again, here or on another machine, its shapes can still be moved, changed or removed. The file grows, and what a shape covers stays in it: leave this off for a picture whose covered parts must not be seen." }),
         json!({ "key": "save.isAskEachTime", "type": "boolean", "default": false, "group": "save", "label": "Ask where to save each time", "description": "Off: Save writes into the save folder under the formatted name at once." }),
+        json!({ "key": "capture.delaySeconds", "type": "number", "default": 0, "min": 0, "max": 3600, "group": "capture", "label": "Seconds before a screenshot is taken",
+                "description": "0: at once. Otherwise every screenshot, by a key, the tray or the editor, waits so long, with a countdown in the corner of the screen: time to open a menu or to hover over something. A recording does not wait." }),
         json!({ "key": "capture.isPointerIncluded", "type": "boolean", "default": false, "group": "capture", "label": "Include the pointer" }),
         json!({ "key": "capture.isWindowHidden", "type": "boolean", "default": true, "group": "capture", "label": "Hide the editor while capturing" }),
         json!({ "key": "capture.isWindowShown", "type": "boolean", "default": true, "group": "capture", "label": "Show the editor after a capture" }),

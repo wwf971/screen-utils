@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 // The pages of the windows (doc/scap_impl_ui.md): the editor (index.html), the frozen screen a rectangle
-// is chosen on (overlay.html), the bar and the frame of a recording (record.html). Relative paths, so
+// is chosen on (overlay.html), the countdown of a screenshot (countdown.html), the bar and the frame of a recording (record.html). Relative paths, so
 // the built pages are served by the windows themselves. Drawn with react-comp-misc's Material UI kit
 // (given this app's words and store by src/kit-host.js), with this app's own copy of each library the
 // kit draws with; the keys are read by react-doc's own grammar module (@react-doc/hotkey).
@@ -34,6 +34,6 @@ export default defineConfig({
   clearScreen: false,
   build: {
     outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 2000, target: ['es2021', 'chrome105', 'safari15'],
-    rollupOptions: { input: { index: path.join(here, 'index.html'), overlay: path.join(here, 'overlay.html'), record: path.join(here, 'record.html') } },
+    rollupOptions: { input: { index: path.join(here, 'index.html'), overlay: path.join(here, 'overlay.html'), countdown: path.join(here, 'countdown.html'), record: path.join(here, 'record.html') } },
   },
 });

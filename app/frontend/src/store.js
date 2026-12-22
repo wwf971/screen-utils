@@ -4,7 +4,7 @@
 //
 // The core is the truth of the tabs: every change of them is an api, whose answer is the session after
 // it. What is drawn over an image changes here at once and is written after, in the order it happened.
-import { observable, toJS } from 'mobx';
+import { observable, runInAction, toJS } from 'mobx';
 import { ApiError, call, callBytes, clipboardTextGet, clipboardTextSet, fileUrl, isWindow, pathReveal, savePick, filePick, windowInvoke } from './api.js';
 import { clipPlace, clipRead, clipText } from './draw/clip.js';
 import { mosaicOf } from './draw/mosaic.js';
@@ -49,6 +49,8 @@ export const store = observable({
   compress: { method: 'jpg', level: 80, scale: 1 },
   // what the next whiteboard is made of (its dialog), kept while the editor is open
   whiteboard: { width: 1920, height: 1080, color: '#ffffff', grid: 'none', gridSize: 24 },
+  // the delay typed last (its dialog), kept while the editor is open
+  delayCustom: 15,
   // color: the paint of a line (a color, mosaic, none: no line around a filled area); fill: the paint of
   // an area (none, a color, mosaic); mosaicSize: the blocks of a mosaic, in the pixels of the image;
   // eraser: the size of the eraser (its diameter), in the pixels of the image as the widths are;
@@ -78,6 +80,10 @@ export const store = observable({
   get shapeSelectedList() {
     const idList = store.shapeIdSelectedList;
     return idList.length ? (store.active?.annotationList ?? []).filter((shape) => idList.includes(shape.id)) : [];
+  },
+  // the seconds a screenshot waits before it is taken (capture.delaySeconds; 0: none)
+  get delaySeconds() {
+    return Number(store.config.value?.['capture.delaySeconds']) || 0;
   },
   // everyday editing (edit.mode): a press on a shape selects it whatever the tool in hand
   get isEveryday() {
@@ -126,10 +132,59 @@ function historyPush(capture, mergeKey = '') {
   kept.index = kept.list.length - 1;
 }
 
+// ---- the session of an answer, applied -----------------------------------------------------------
+// Every answer of the core holds the whole session. Taken as it comes, each tab would be a new object at
+// every change and the whole editor drawn again (felt where there are many tabs). Applied instead: a tab,
+// a closed tab, a capture of the trashbin stays the object it is, and of it only what differs is changed;
+// a list is another list only when what it holds, or its order, is another. What a capture holds below
+// its own keys (its shapes, where it was saved) is taken whole when it differs: never changed inside.
+const isObject = (value) => value !== null && typeof value === 'object';
+const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+function valueSame(held, next) {
+  if (held === next) return true;
+  if (!isObject(held) || !isObject(next) || Array.isArray(held) !== Array.isArray(next)) return false;
+  if (Array.isArray(held)) return held.length === next.length && held.every((one, at) => valueSame(one, next[at]));
+  const keyList = Object.keys(next);
+  return keyList.length === Object.keys(held).length && keyList.every((key) => hasOwn(held, key) && valueSame(held[key], next[key]));
+}
+
+// the keys of an object held made those of the one answered
+function objectApply(held, next, listKeyList = []) {
+  for (const key of Object.keys(next)) {
+    if (listKeyList.includes(key) && Array.isArray(held[key]) && Array.isArray(next[key])) {
+      const list = listApply(held[key], next[key]);
+      if (list !== held[key]) held[key] = list;
+    } else if (!valueSame(held[key], next[key])) held[key] = next[key];
+  }
+  for (const key of Object.keys(held)) if (!hasOwn(next, key)) delete held[key];
+}
+
+// a list of things with ids: those held before stay the objects they are; the list held, when it holds
+// the same things in the same order
+function listApply(held, next) {
+  const heldById = new Map(held.map((one) => [one.id, one]));
+  const idList = next.map((one) => one?.id);
+  if (idList.some((id) => typeof id !== 'string') || new Set(idList).size !== idList.length) return valueSame(held, next) ? held : next;
+  const list = next.map((one) => {
+    const kept = heldById.get(one.id);
+    if (!kept) return one;
+    objectApply(kept, one);
+    return kept;
+  });
+  return list.length === held.length && list.every((one, at) => one === held[at]) ? held : list;
+}
+
+// tabs shown by the page whose activation the core has not answered yet
+let activatePending = 0;
+
 export function sessionSet(session) {
   if (!session) return;
-  store.session = session;
-  for (const tab of session.tabList) if (tab.kind === 'image') historyOf(tab);
+  // a tab shown a moment ago whose activation is still on its way stays shown: an answer to something
+  // asked before it says the tab shown then
+  if (activatePending > 0 && session.tabList.some((tab) => tab.id === store.session.activeId)) session.activeId = store.session.activeId;
+  runInAction(() => objectApply(store.session, session, ['tabList', 'closedList', 'trashList']));
+  for (const tab of store.session.tabList) if (tab.kind === 'image') historyOf(tab);
   if (store.shapeIdSelectedList.length) {
     const kept = store.shapeIdSelectedList.filter((id) => store.active?.annotationList?.some((shape) => shape.id === id));
     if (kept.length !== store.shapeIdSelectedList.length) store.shapeIdSelectedList = kept;
@@ -201,7 +256,23 @@ async function tabCall(name, param) {
   return answer;
 }
 
-export const tabActivate = (id) => { if (id !== store.session.activeId) { store.session.activeId = id; store.shapeIdSelectedList = []; queued(() => tabCall('tab/activate', { id })); } };
+// A tab shown: at once here, then kept by the core. Shown again before the core answered (tabs gone
+// through quickly), the answers on their way do not show the earlier ones again
+export const tabActivate = (id) => {
+  if (id === store.session.activeId) return;
+  store.session.activeId = id;
+  store.shapeIdSelectedList = [];
+  activatePending += 1;
+  queued(async () => {
+    let answer;
+    try {
+      answer = await call('tab/activate', { id });
+    } finally {
+      activatePending -= 1;
+    }
+    sessionSet(answer.session);
+  });
+};
 export const tabClose = (id) => run('tab', () => tabCall('tab/close', { id }));
 export const tabCloseOthers = (id) => run('tab', () => tabCall('tab/closeOthers', { id }));
 export const tabCloseAll = () => run('tab', () => tabCall('tab/closeAll', {}));
@@ -499,6 +570,12 @@ export const editorKeptToggle = () => run('settings', async () => {
   const isHidden = store.valueOf('capture.isWindowHidden') !== false;
   store.config = await call('config/set', { key: 'capture.isWindowHidden', value: !isHidden });
   store.noticeSet('info', isHidden ? t('Screenshots now keep the editor in sight.') : t('The editor is hidden while a screenshot is taken.'));
+});
+
+// how long every screenshot waits before it is taken (capture.delaySeconds; 0: at once)
+export const delaySet = (seconds) => run('settings', async () => {
+  store.config = await call('config/set', { key: 'capture.delaySeconds', value: seconds });
+  store.noticeSet('info', seconds ? t('Screenshots are now taken {seconds} s after they are asked for.', { seconds }) : t('Screenshots are now taken at once.'));
 });
 
 const usesMosaic = (shape) => shape.color === PAINT.mosaic || shape.fill === PAINT.mosaic;

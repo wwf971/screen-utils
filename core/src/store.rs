@@ -18,6 +18,7 @@
 use react_doc_core::asset::{OwnerRef, SaveMode};
 use react_doc_core::{AppConfig, CoreError, DocPage, DocPageInit, ItemWrite, ObjectCreate, ObjectFrontend, ObjectItemCreate};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -45,6 +46,30 @@ pub struct Store {
     config: AppConfig,
     /// the config as it was read a moment ago: asked many times while one thing is done
     config_read: Mutex<Option<(Instant, Value)>>,
+    /// the items the store read or wrote, by their keys: what is asked of an item at every write (is it
+    /// there, under which name, where its files lie) is answered from here, never by reading the lists of
+    /// the object again. What it remembers is tried, and asked of the object again when it no longer
+    /// holds (an item removed outside the app)
+    known: Mutex<HashMap<String, Known>>,
+    /// every item of the object was read into `known` (the session read at the start): a key it does
+    /// not hold is the key of no item, and nothing is read to learn so
+    is_known_whole: std::sync::atomic::AtomicBool,
+}
+
+/// what is remembered of an item
+#[derive(Debug, Clone, Default)]
+struct Known {
+    item_id: String,
+    name: String,
+    /// the folder of its files and their extension, once seen
+    item_dir: Option<PathBuf>,
+    file_ext: String,
+}
+
+impl Known {
+    fn of(place: &react_doc_core::ItemPlace) -> Known {
+        Known { item_id: place.record.item_id.clone(), name: place.record.name.clone(), item_dir: place.item_dir.clone(), file_ext: place.meta.as_ref().map(|meta| meta.file_ext.clone()).unwrap_or_default() }
+    }
 }
 
 /// the path of an item by its key: /capture/{id}, /image/{id}, /session
@@ -73,7 +98,32 @@ impl Store {
             ..Default::default()
         })?;
         let config = AppConfig::new(&page, "Config", config::APP, config::declare_list());
-        Ok(Store { page, object, config, config_read: Mutex::new(None) })
+        Ok(Store { page, object, config, config_read: Mutex::new(None), known: Mutex::new(HashMap::new()), is_known_whole: std::sync::atomic::AtomicBool::new(false) })
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Known>> {
+        self.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// what is known of an item: as remembered, else as the object records it now (None: it has none of that key)
+    fn known_of(&self, key: &str) -> Result<Option<Known>> {
+        if let Some(known) = self.known().get(key) {
+            return Ok(Some(known.clone()));
+        }
+        if self.is_known_whole.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let Some(record) = self.object.record_of(key)? else { return Ok(None) };
+        let known = Known { item_id: record.item_id, name: record.name, ..Known::default() };
+        self.known().insert(key.to_string(), known.clone());
+        Ok(Some(known))
+    }
+
+    /// what was remembered of an item no longer holds: whether the object still records it
+    fn known_again(&self, key: &str) -> Result<bool> {
+        self.known().remove(key);
+        self.is_known_whole.store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(self.known_of(key)?.is_some())
     }
 
     pub fn workspace_dir(&self) -> PathBuf {
@@ -90,32 +140,70 @@ impl Store {
         self.object.item_data_read(key).ok()
     }
 
+    /// the data of every item of a kind by its key, the items found in one pass: asked one by one (data_get),
+    /// each is looked for among all of them, which takes a minute where there are hundreds
+    pub fn data_by_key(&self, kind: &str) -> HashMap<String, Value> {
+        let Ok(place_list) = self.object.item_list() else { return HashMap::new() };
+        {
+            let mut known = self.known();
+            for place in &place_list {
+                known.insert(place.record.key.clone(), Known::of(place));
+            }
+        }
+        self.is_known_whole.store(true, std::sync::atomic::Ordering::Relaxed);
+        place_list
+            .into_iter()
+            .filter(|place| place.record.kind == kind)
+            .filter_map(|place| {
+                let (item_dir, meta) = (place.item_dir?, place.meta?);
+                let text = react_doc_core::asset::item::version_data_read(&item_dir, &meta, "head").ok()?.text?;
+                Some((place.record.key, react_doc_core::yaml::yaml_parse(&text).ok()?))
+            })
+            .collect()
+    }
+
     /// the data of an item written: the item made the first time, rewritten after
     pub fn data_put(&self, key: &str, kind: &str, name: &str, data: &Value) -> Result<()> {
         let text = react_doc_core::yaml::yaml_stringify(data);
-        match self.object.record_of(key)? {
-            Some(record) => {
-                self.object.item_text_write(key, &text)?;
-                if record.name != name {
-                    self.object.item_record_set(key, Some(name), None, None)?;
+        if let Some(known) = self.known_of(key)? {
+            // rewritten at every step (the session at every change of the tabs): its writes leave one event
+            match self.object.item_write(key, text.as_bytes(), &ItemWrite { is_event_merged: true, ..Default::default() }) {
+                Ok(_) => {
+                    if known.name != name {
+                        self.object.item_record_set(key, Some(name), None, None)?;
+                        if let Some(known) = self.known().get_mut(key) {
+                            known.name = name.to_string();
+                        }
+                    }
+                    return Ok(());
                 }
-            }
-            None => {
-                let mut input = ObjectItemCreate::text(kind, key, "yaml");
-                input.name = name.to_string();
-                input.path_list = vec![path_of(key)];
-                self.object.item_create(&input, text.as_bytes())?;
+                // remembered, and gone since: made again below
+                Err(error) if error.code == react_doc_core::answer::CODE_NOT_FOUND && !self.known_again(key)? => {}
+                Err(error) => return Err(error.into()),
             }
         }
+        let mut input = ObjectItemCreate::text(kind, key, "yaml");
+        input.name = name.to_string();
+        input.path_list = vec![path_of(key)];
+        let place = match self.object.item_create(&input, text.as_bytes()) {
+            Ok(place) => place,
+            // the object holds an item of that key the store did not know (made outside the app): written, not made
+            Err(_) if self.known_again(key)? => return self.data_put(key, kind, name, data),
+            Err(error) => return Err(error.into()),
+        };
+        self.known().insert(key.to_string(), Known::of(&place));
         Ok(())
     }
 
     /// bytes kept as a new version of an item (the item made the first time, managed by the item of
     /// `manager_key`); the id of the version, which is the one shown from now on
     pub fn bytes_put(&self, key: &str, kind: &str, name: &str, manager_key: &str, bytes: &[u8], content_type: &str, ext: &str, note: &str) -> Result<String> {
-        if self.object.record_of(key)?.is_some() {
-            let written = self.object.item_write(key, bytes, &ItemWrite { mode: Some(SaveMode::NewVersion), note: Some(note.to_string()), ..Default::default() })?;
-            return Ok(written.version.version_id);
+        if self.known_of(key)?.is_some() {
+            match self.object.item_write(key, bytes, &ItemWrite { mode: Some(SaveMode::NewVersion), note: Some(note.to_string()), ..Default::default() }) {
+                Ok(written) => return Ok(written.version.version_id),
+                Err(error) if error.code == react_doc_core::answer::CODE_NOT_FOUND && !self.known_again(key)? => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         let mut input = ObjectItemCreate::bytes(kind, key, content_type, ext);
         input.name = name.to_string();
@@ -123,16 +211,34 @@ impl Store {
         input.note = note.to_string();
         input.save_mode = Some(SaveMode::NewVersion);
         // what it is the image of: the item of its capture manages it
-        if let Some(manager) = self.object.record_of(manager_key)? {
+        if let Some(manager) = self.known_of(manager_key)? {
             input.manager = Some(OwnerRef::new(format!("asset:local/{}", manager.item_id)));
         }
-        let place = self.object.item_create(&input, bytes)?;
+        let place = match self.object.item_create(&input, bytes) {
+            Ok(place) => place,
+            Err(_) if self.known_again(key)? => return self.bytes_put(key, kind, name, manager_key, bytes, content_type, ext, note),
+            Err(error) => return Err(error.into()),
+        };
+        self.known().insert(key.to_string(), Known::of(&place));
         place.meta.as_ref().map(|meta| meta.version_id_head.clone()).filter(|version| !version.is_empty()).ok_or_else(|| external("the item was made without a version"))
     }
 
     /// the file of a version of an item ("" or "head": the one shown)
     pub fn version_file(&self, key: &str, version_id: &str) -> Option<PathBuf> {
-        self.object.item_file_of(key, if version_id.is_empty() { "head" } else { version_id }).ok().filter(|file| file.is_file())
+        let is_head = version_id.is_empty() || version_id == "head";
+        // a version named by its id lies where it was written, for as long as it is there
+        if !is_head {
+            let remembered = self.known().get(key).and_then(|known| Some(known.item_dir.as_ref()?.join(format!("{version_id}.{}", known.file_ext))));
+            if let Some(file) = remembered.filter(|file| file.is_file()) {
+                return Some(file);
+            }
+        }
+        let file = self.object.item_file_of(key, if is_head { "head" } else { version_id }).ok().filter(|file| file.is_file())?;
+        if let (Some(known), Some(item_dir), Some(ext)) = (self.known().get_mut(key), file.parent(), file.extension().and_then(|ext| ext.to_str())) {
+            known.item_dir = Some(item_dir.to_path_buf());
+            known.file_ext = ext.to_string();
+        }
+        Some(file)
     }
 
     /// another version of an item made the one shown
@@ -143,9 +249,14 @@ impl Store {
 
     /// an item removed for good, with every version of it; one that is not there is no failure
     pub fn purge(&self, key: &str) -> Result<()> {
-        if self.object.record_of(key)?.is_some() {
-            self.object.item_purge(key)?;
+        if self.known_of(key)?.is_some() {
+            match self.object.item_purge(key) {
+                Ok(()) => {}
+                Err(error) if error.code == react_doc_core::answer::CODE_NOT_FOUND && !self.known_again(key)? => {}
+                Err(error) => return Err(error.into()),
+            }
         }
+        self.known().remove(key);
         Ok(())
     }
 

@@ -8,6 +8,8 @@
 //! choosing a rectangle  `overlay`: one borderless window over every screen (the rectangle holding them),
 //!                       showing the screens as they were when the capture was asked for (overlay.html):
 //!                       a rectangle is dragged across screens
+//! a screenshot delayed  `countdown`: how long until it is taken, in the corner of the screen; it never takes
+//!                       the focus, and is kept out of what is read of the screen
 //! a recording going     `record-frame` (a line around the rectangle, the pointer passes through) and
 //!                       `record-bar` (pause, stop): both kept out of what is read of the screen
 //! the tray              the commands of the whole app, and the way back to the editor
@@ -25,14 +27,15 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use std::time::{Duration, Instant};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const MAIN: &str = "main";
 const OVERLAY: &str = "overlay";
+const COUNTDOWN: &str = "countdown";
 const RECORD_BAR: &str = "record-bar";
 const RECORD_FRAME: &str = "record-frame";
 
@@ -45,9 +48,24 @@ struct OverlayJob {
     was_main_hidden: bool,
 }
 
+/// a screenshot asked for with a delay (`capture.delaySeconds`), not taken yet
+struct Countdown {
+    /// the command it runs at its end: capture/region, capture/screen, …
+    api: String,
+    ends_at: Instant,
+    /// the editor was in sight when it was asked for, and was hidden for it
+    was_main_hidden: bool,
+    /// which countdown this is: the thread waiting for one that is over leaves the next alone
+    seq: u64,
+}
+
 #[derive(Default)]
 struct State {
     overlay: Option<OverlayJob>,
+    countdown: Option<Countdown>,
+    countdown_seq: u64,
+    /// the words of the tray, as the editor said them in its language
+    tray_word_by_api: HashMap<String, String>,
     /// the page of the overlay window is ready to be told
     is_overlay_loaded: bool,
     /// what the overlay window is told once its page is ready
@@ -297,13 +315,14 @@ fn capture_after(app: &AppHandle, shell: &Shell, answer: &Value, was_main_hidden
     }
 }
 
-/// the screen, the window in front, or the last rectangle again: read at once, no rectangle to choose
-fn capture_direct(app: &AppHandle, mode: &str) {
+/// the screen, the window in front, or the last rectangle again: read at once, no rectangle to choose.
+/// `was_main_hidden`: the editor was hidden already, as the countdown before it began
+fn capture_direct(app: &AppHandle, mode: &str, was_main_hidden: bool) {
     let shell = shell_of(app);
     if shell.state().overlay.is_some() {
         return;
     }
-    let was_main_hidden = main_hide_for_capture(app, &shell);
+    let was_main_hidden = main_hide_for_capture(app, &shell) || was_main_hidden;
     match core_ask(app, &shell, "capture/take", json!({ "mode": mode })) {
         Some(answer) => capture_after(app, &shell, &answer, was_main_hidden),
         None => {
@@ -312,6 +331,167 @@ fn capture_direct(app: &AppHandle, mode: &str) {
             }
         }
     }
+}
+
+/// a screenshot taken now, by its command
+fn capture_run(app: &AppHandle, api: &str, was_main_hidden: bool) {
+    match api {
+        "capture/region" if !shell_of(app).core.is_recording() => overlay_begin(app, "capture", was_main_hidden),
+        // a recording began while it was counted down: no rectangle is chosen over it
+        "capture/region" => {
+            if was_main_hidden {
+                main_show(app);
+            }
+        }
+        _ => capture_direct(app, api.trim_start_matches("capture/"), was_main_hidden),
+    }
+}
+
+// ---- a screenshot after a delay --------------------------------------------------------------------
+
+fn delay_seconds(shell: &Shell) -> f64 {
+    shell.config()["capture.delaySeconds"].as_f64().unwrap_or(0.0).max(0.0)
+}
+
+/// A screenshot asked for: taken now, or after the delay set. Asked for again while one is counted down,
+/// it is taken now
+fn capture_ask(app: &AppHandle, api: &str) {
+    let shell = shell_of(app);
+    if shell.state().overlay.is_some() || (api == "capture/region" && shell.core.is_recording()) {
+        return;
+    }
+    if let Some(going) = countdown_take(app, None) {
+        capture_run(app, api, going.was_main_hidden);
+        return;
+    }
+    let seconds = delay_seconds(&shell);
+    if seconds > 0.0 { countdown_begin(app, &shell, api, Duration::from_secs_f64(seconds)) } else { capture_run(app, api, false) }
+}
+
+fn countdown_begin(app: &AppHandle, shell: &Shell, api: &str, delay: Duration) {
+    // out of the way from the start: what is to be captured is prepared meanwhile
+    let was_main_hidden = main_hide_for_capture(app, shell);
+    let ends_at = Instant::now() + delay;
+    let seq = {
+        let mut state = shell.state();
+        state.countdown_seq += 1;
+        let seq = state.countdown_seq;
+        state.countdown = Some(Countdown { api: api.to_string(), ends_at, was_main_hidden, seq });
+        seq
+    };
+    let waiting = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            let left = ends_at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+            // given up, or taken before its time
+            if shell_of(&waiting).state().countdown.as_ref().is_none_or(|going| going.seq != seq) {
+                return;
+            }
+        }
+        if let Some(going) = countdown_take(&waiting, Some(seq)) {
+            capture_run(&waiting, &going.api, going.was_main_hidden);
+        }
+    });
+    countdown_show(app);
+    // over before its window was there
+    if shell.state().countdown.is_none() {
+        countdown_close(app);
+    }
+}
+
+/// the countdown ended, its window off the screen (`seq`: that one alone)
+fn countdown_take(app: &AppHandle, seq: Option<u64>) -> Option<Countdown> {
+    let going = {
+        let shell = shell_of(app);
+        let mut state = shell.state();
+        if seq.is_some_and(|seq| state.countdown.as_ref().is_none_or(|going| going.seq != seq)) {
+            return None;
+        }
+        state.countdown.take()?
+    };
+    countdown_close(app);
+    // the system draws the screen without it before the screen is read
+    std::thread::sleep(Duration::from_millis(140));
+    Some(going)
+}
+
+fn countdown_close(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(COUNTDOWN) {
+        let _ = window.destroy();
+    }
+}
+
+/// The window of the countdown, at the bottom right of the screen the pointer is on. It never takes the
+/// focus, neither shown nor pressed: a menu opened for the picture stays open
+fn countdown_show(app: &AppHandle) {
+    if app.get_webview_window(COUNTDOWN).is_some() {
+        return;
+    }
+    let made = WebviewWindowBuilder::new(app, COUNTDOWN, WebviewUrl::App("countdown.html".into()))
+        .title("Screen Capture: counting down")
+        .decorations(false)
+        .transparent(true)
+        .resizable(false)
+        .shadow(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .content_protected(true)
+        .build();
+    let Ok(window) = made else { return };
+    window_plain(&window);
+    let screen_list = capture::screen_list().unwrap_or_default();
+    let (x, y) = capture::pointer_position();
+    if let Some(screen) = capture::screen_at(&screen_list, x, y) {
+        let px = |points: f64| (points * screen.scale).round() as i32;
+        let (width, height) = (px(300.0), px(44.0));
+        // above the taskbar
+        overlay_place(&window, &Rect::new(screen.rect.right() - width - px(20.0), screen.rect.bottom() - height - px(68.0), width as u32, height as u32));
+    }
+    #[cfg(windows)]
+    let is_shown = window.hwnd().is_ok_and(|handle| capture::window_show_behind_focus(handle.0 as isize));
+    #[cfg(not(windows))]
+    let is_shown = false;
+    if !is_shown {
+        let _ = window.show();
+    }
+}
+
+/// what the window of the countdown shows: `{ leftMs }`, or null
+#[tauri::command]
+fn countdown_state(shell: tauri::State<'_, Arc<Shell>>) -> Value {
+    shell.state().countdown.as_ref().map(|going| json!({ "leftMs": going.ends_at.saturating_duration_since(Instant::now()).as_millis() as u64 })).unwrap_or(Value::Null)
+}
+
+/// a button of the countdown: the screenshot taken now, or given up
+#[tauri::command]
+async fn countdown_end(app: AppHandle, is_now: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(going) = countdown_take(&app, None) else { return };
+        if is_now {
+            capture_run(&app, &going.api, going.was_main_hidden);
+        } else if going.was_main_hidden {
+            main_show(&app);
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// the delay chosen in the tray: the setting written, the editor told
+fn delay_set(app: &AppHandle, seconds: u32) {
+    let shell = shell_of(app);
+    if let Some(config) = core_ask(app, &shell, "config/set", json!({ "key": "capture.delaySeconds", "value": seconds })) {
+        let _ = app.emit_to(MAIN, "scap:config", config);
+    }
+    // pressed, an entry of the system's menu changes its own mark: drawn again as the setting is
+    tray_refresh(app);
 }
 
 // ---- choosing a rectangle --------------------------------------------------------------------------
@@ -365,12 +545,12 @@ fn overlay_end(app: &AppHandle) {
 }
 
 /// every screen frozen and shown over itself in one window, for a rectangle to be chosen (mode: capture | record)
-fn overlay_begin(app: &AppHandle, mode: &str) {
+fn overlay_begin(app: &AppHandle, mode: &str, was_main_hidden: bool) {
     let shell = shell_of(app);
     if shell.state().overlay.is_some() {
         return;
     }
-    let was_main_hidden = main_hide_for_capture(app, &shell);
+    let was_main_hidden = main_hide_for_capture(app, &shell) || was_main_hidden;
     let Some(frozen) = core_ask(app, &shell, "frozen/take", json!({})) else {
         if was_main_hidden {
             main_show(app);
@@ -752,14 +932,7 @@ fn record_stop(app: &AppHandle) {
 fn command_do(app: &AppHandle, api: &str, params: &Value) {
     let shell = shell_of(app);
     match api {
-        "capture/region" => {
-            if !shell.core.is_recording() {
-                overlay_begin(app, "capture");
-            }
-        }
-        "capture/screen" => capture_direct(app, "screen"),
-        "capture/window" => capture_direct(app, "window"),
-        "capture/repeat" => capture_direct(app, "repeat"),
+        "capture/region" | "capture/screen" | "capture/window" | "capture/repeat" => capture_ask(app, api),
         "record/toggle" => {
             let area = shell.state().record_area;
             if shell.core.is_recording() {
@@ -769,7 +942,9 @@ fn command_do(app: &AppHandle, api: &str, params: &Value) {
                 let was_hidden = shell.state().was_main_hidden_for_record;
                 record_start(app, &shell, area.rect, was_hidden);
             } else {
-                overlay_begin(app, "record");
+                // a screenshot being counted down gives way
+                let was_hidden = countdown_take(app, None).is_some_and(|going| going.was_main_hidden);
+                overlay_begin(app, "record", was_hidden);
             }
         }
         "record/pause" => {
@@ -787,6 +962,11 @@ fn command_do(app: &AppHandle, api: &str, params: &Value) {
         }
         // what acts on what the editor shows is the editor's to run
         _ => {
+            // a delay of the tray's menu (capture/delay/5)
+            if let Some(seconds) = api.strip_prefix("capture/delay/").and_then(|seconds| seconds.parse().ok()) {
+                delay_set(app, seconds);
+                return;
+            }
             main_show(app);
             let _ = app.emit_to(MAIN, "scap:command", json!({ "api": api, "params": params }));
         }
@@ -901,6 +1081,10 @@ fn api_run(app: &AppHandle, name: &str, param: &Value, bytes: &[u8]) -> Value {
     if (name == "hotkey/set" || name == "config/import") && answer["code"] == json!(0) {
         hotkey_register(app);
     }
+    // the delay is said in the tray's menu
+    if ((name == "config/set" && param["key"] == json!("capture.delaySeconds")) || name == "config/import") && answer["code"] == json!(0) {
+        tray_refresh(app);
+    }
     answer
 }
 
@@ -984,6 +1168,9 @@ const TRAY_ENTRY_LIST: [(&str, &str); 7] = [
 fn tray_menu(app: &AppHandle, word_by_api: &HashMap<String, String>) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     for (api, word) in TRAY_ENTRY_LIST {
+        if api == "record/toggle" {
+            menu.append(&tray_delay_menu(app, word_by_api)?)?;
+        }
         if api == "window/show" || api == "app/quit" {
             menu.append(&PredefinedMenuItem::separator(app)?)?;
         }
@@ -992,17 +1179,83 @@ fn tray_menu(app: &AppHandle, word_by_api: &HashMap<String, String>) -> tauri::R
     Ok(menu)
 }
 
+/// the delay before a screenshot, the one set marked: none, those offered, one typed (in the editor)
+fn tray_delay_menu(app: &AppHandle, word_by_api: &HashMap<String, String>) -> tauri::Result<Submenu<tauri::Wry>> {
+    let seconds = delay_seconds(&shell_of(app));
+    let word = |key: &str, english: &str, seconds: f64| word_by_api.get(key).map(String::as_str).unwrap_or(english).replace("{seconds}", &seconds.to_string());
+    let menu = Submenu::with_id(app, "delay", word("delay", "Delay", 0.0), true)?;
+    let mut is_offered = false;
+    for one in std::iter::once(0).chain(scap::config::DELAY_LIST.iter().copied()) {
+        let is_set = seconds == f64::from(one);
+        is_offered |= is_set;
+        let text = if one == 0 { word("delay/none", "No delay", 0.0) } else { word("delay/after", "After {seconds} s", f64::from(one)) };
+        menu.append(&CheckMenuItem::with_id(app, format!("capture/delay/{one}"), text, true, is_set, None::<&str>)?)?;
+    }
+    let text = if is_offered { word("delay/custom", "Custom delay…", 0.0) } else { word("delay/customSet", "Custom delay ({seconds} s)…", seconds) };
+    menu.append(&CheckMenuItem::with_id(app, "capture/delay", text, true, !is_offered, None::<&str>)?)?;
+    Ok(menu)
+}
+
+/// the menu of the tray made again: its words or the delay it marks changed
+fn tray_refresh(app: &AppHandle) {
+    let word_by_api = shell_of(app).state().tray_word_by_api.clone();
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), tray_menu(app, &word_by_api)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
 /// the page says the words of the tray in its language (the editor knows the language, the window does not)
 #[tauri::command]
-fn tray_words_set(app: AppHandle, word_by_api: HashMap<String, String>) -> Result<(), String> {
-    let menu = tray_menu(&app, &word_by_api).map_err(|error| error.to_string())?;
-    if let Some(tray) = app.tray_by_id("main") {
-        tray.set_menu(Some(menu)).map_err(|error| error.to_string())?;
+fn tray_words_set(app: AppHandle, word_by_api: HashMap<String, String>) {
+    shell_of(&app).state().tray_word_by_api = word_by_api;
+    tray_refresh(&app);
+}
+
+/// the icon of the tray as the system knows it, kept for the next start: a process ended by force (killed,
+/// crashed) leaves its icon in the tray, a second one beside the next start's
+#[cfg(windows)]
+const TRAY_FILE: &str = "tray-icon.json";
+/// the numbers an icon of the app may have (the tray-icon crate counts them, and does not say which it gave)
+#[cfg(windows)]
+const TRAY_ICON_NUMBER_MAX: u32 = 8;
+
+/// the icon the last process left, when it did not end by itself
+#[cfg(windows)]
+fn tray_left_remove(app: &AppHandle) {
+    let file = shell_of(app).core.data_dir().join(TRAY_FILE);
+    let kept = std::fs::read(&file).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+    if let Some(window) = kept.as_ref().and_then(|kept| kept["window"].as_i64()) {
+        common_system::tray_icon_left_remove(window as isize, TRAY_ICON_NUMBER_MAX);
     }
-    Ok(())
+}
+
+#[cfg(windows)]
+fn tray_keep(app: &AppHandle) {
+    if let Some(Ok(window)) = app.tray_by_id("main").map(|tray| tray.with_inner_tray_icon(|icon| icon.window_handle() as isize)) {
+        let _ = std::fs::write(shell_of(app).core.data_dir().join(TRAY_FILE), json!({ "window": window as i64 }).to_string());
+    }
+}
+
+/// the icon asked for again until the tray shows it: Explorer, when it is busy, refuses one, and the tray-icon crate
+/// asks once. Asking for an icon that is there changes nothing
+#[cfg(windows)]
+fn tray_see_to(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for second in [1, 2, 4, 8, 15, 30, 60, 120] {
+            std::thread::sleep(Duration::from_secs(second));
+            let Some(tray) = app.tray_by_id("main") else { return };
+            if matches!(tray.rect(), Ok(Some(_))) {
+                return;
+            }
+            let _ = tray.set_visible(true);
+        }
+    });
 }
 
 fn tray_make(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(windows)]
+    tray_left_remove(app);
     let menu = tray_menu(app, &HashMap::new())?;
     let mut tray = TrayIconBuilder::with_id("main").tooltip("Screen Capture").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
@@ -1022,7 +1275,32 @@ fn tray_make(app: &AppHandle) -> tauri::Result<()> {
         }
     })
     .build(app)?;
+    #[cfg(windows)]
+    {
+        tray_keep(app);
+        tray_see_to(app);
+    }
     Ok(())
+}
+
+/// the copy running told what this one was started with (--quit), and this one ended; with no copy running there
+/// is nothing to quit, and nothing is made
+fn quit_ask() {
+    let built = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        .setup(|app| {
+            app.handle().exit(0);
+            Ok(())
+        })
+        .build(context_make());
+    if let Ok(app) = built {
+        app.run(|_, _| {});
+    }
+}
+
+/// the one place making it: made twice, its parts are in the program twice
+fn context_make() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 fn main() {
@@ -1030,6 +1308,13 @@ fn main() {
     let arg_list: Vec<String> = std::env::args().collect();
     if let Some(pid) = arg_list.iter().position(|arg| arg == "--after").and_then(|at| arg_list.get(at + 1)).and_then(|pid| pid.parse::<u32>().ok()) {
         scap::process::process_wait(pid, Duration::from_secs(15));
+    }
+    // --quit: the copy running is asked to quit, as Quit of its tray does (a delivery replacing its file), before
+    // anything of the data is read. A quit, never a kill: a process killed leaves its icon in the tray until the
+    // pointer passes over it
+    if arg_list.iter().any(|arg| arg == "--quit") && std::env::var_os("SCAP_DATA_DIR").is_none() {
+        quit_ask();
+        return;
     }
     let (data_dir, location) = data_location();
     // the data of a folder left, removed now that nothing reads it
@@ -1049,9 +1334,6 @@ fn main() {
     let shell = Arc::new(Shell { core, state: Mutex::new(State::default()) });
     // started hidden (--hidden: when it starts with the system), the app is its tray and its keys
     let is_hidden = std::env::args().any(|arg| arg == "--hidden");
-    // --quit: the copy running is asked to quit, as Quit of its tray does (a delivery replacing its file).
-    // A quit, never a kill: a process killed leaves its icon in the tray until the pointer passes over it
-    let is_quit = std::env::args().any(|arg| arg == "--quit");
     let builder = tauri::Builder::default();
     // one copy of the app a data folder: a second start shows the editor of the first. A copy given a
     // data folder of its own (SCAP_DATA_DIR: a test, a second workspace) runs beside it
@@ -1081,14 +1363,9 @@ fn main() {
         )
         .manage(shell)
         .register_uri_scheme_protocol("scap", |context, request| file_respond(&shell_of(context.app_handle()).core, &request))
-        .invoke_handler(tauri::generate_handler![api_call, api_call_bytes, command_run, overlay_loaded, overlay_ready, overlay_done, overlay_cancel, hotkey_global_state, tray_words_set, data_change, record_area_cancel, record_area_state, record_area_drag, record_area_drag_end])
+        .invoke_handler(tauri::generate_handler![api_call, api_call_bytes, command_run, overlay_loaded, overlay_ready, overlay_done, overlay_cancel, countdown_state, countdown_end, hotkey_global_state, tray_words_set, data_change, record_area_cancel, record_area_state, record_area_drag, record_area_drag_end])
         .setup(move |app| {
             let handle = app.handle().clone();
-            // --quit with no copy running: nothing to quit, nothing made
-            if is_quit {
-                handle.exit(0);
-                return Ok(());
-            }
             main_make(&handle, !is_hidden)?;
             tray_make(&handle)?;
             hotkey_register(&handle);
@@ -1120,7 +1397,7 @@ fn main() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context_make())
         .expect("the windows of Screen Capture could not be opened")
         .run(|app, event| {
             // the editor closed for good (not kept in the tray): the app ends with it

@@ -5,15 +5,19 @@
 import { call, isWindow, windowInvoke } from './api.js';
 import { t } from './i18n.js';
 import {
-  copy, crop, cut, deselect, editorKeptToggle, fileDelete, fileOpen, forget, tabRelease, videoEditToggle, paste, redo, reveal, run, save, saveAll, selectionAct, sendAsk, sendIdList, sessionSet, tableToggle, compressToggle, pressModeToggle, settingsExport, settingsImportRead, shapeDelete, store, tabClose, tabCloseAll, tabCloseOthers,
+  copy, crop, cut, delaySet, deselect, editorKeptToggle, fileDelete, fileOpen, forget, tabRelease, videoEditToggle, paste, redo, reveal, run, save, saveAll, selectionAct, sendAsk, sendIdList, sessionSet, tableToggle, compressToggle, pressModeToggle, settingsExport, settingsImportRead, shapeDelete, store, tabClose, tabCloseAll, tabCloseOthers,
   tabRenameAsk, tabRestore, tabStep, toolSet, undo, zoomSet, zoomStep,
 } from './store.js';
 
 // what the window runs itself, whatever program has the focus
 const WINDOW_COMMAND_LIST = ['capture/region', 'capture/screen', 'capture/window', 'capture/repeat', 'record/toggle', 'record/pause', 'window/show', 'app/quit'];
 
+// a screenshot of a browser waits for the delay set as the window's does (with no countdown shown)
+const delayWait = () => new Promise((resolve) => { setTimeout(resolve, store.delaySeconds * 1000); });
+
 // in a browser there is no screen to choose a rectangle on: a fixed one of the stand-in screen is taken
 async function browserRun(api) {
+  if (api.startsWith('capture/') && store.delaySeconds) await delayWait();
   if (api === 'capture/region') sessionSet((await call('capture/take', { mode: 'region', rect: { x: 180, y: 90, width: 1000, height: 640 } })).session);
   else if (api === 'capture/screen') sessionSet((await call('capture/take', { mode: 'screen' })).session);
   else if (api === 'capture/window') sessionSet((await call('capture/take', { mode: 'window' })).session);
@@ -43,6 +47,11 @@ export function commandRun(api, params = {}) {
     case 'view/compress': return compressToggle();
     case 'file/delete': return fileDelete();
     case 'file/forget': return forget();
+    // the delay before a screenshot: the one given, else typed
+    case 'capture/delay':
+      if (typeof params?.seconds === 'number') return delaySet(params.seconds);
+      store.dialog = { kind: 'delay' };
+      return undefined;
     case 'capture/editorKept': return editorKeptToggle();
     case 'view/videoEdit': return videoEditToggle();
     case 'edit/undo': return undo();
